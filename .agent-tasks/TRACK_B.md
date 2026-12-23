@@ -25,21 +25,22 @@
    - Exit non-zero with a clear diagnostic message if any required check fails.
 
 2. **Minimal Rust Sandbox Launcher (`launcher/`)** — branch: `feat/rust-launcher`
-   - Keep the binary small (~150–200 LOC core logic) and easy to audit.
+   - Keep the binary small and easy to audit.
    - Accept `--policy <path-to-policy.json> -- <command> [args...]`.
-   - Enforce in this exact order before calling `execve`:
-     1. Parse and validate the policy JSON (fail loudly on malformed input or missing paths).
-     2. Apply **Landlock** ruleset: grant `read_only_paths` and `read_write_paths`; enforce `network_mode: "deny_all_tcp"` (default-deny outbound TCP).
-     3. Set `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)`.
-     4. Attach **seccomp-bpf** filter denying `deny_syscalls` (`ptrace`, `mount`, `umount2`, `io_uring_setup`, `keyctl`) with `EPERM` (or `SIGSYS` if configured).
-     5. Replace process with `execve` targeting the requested command.
-   - Emit the child PID cleanly to stderr/metadata file so Track A's eBPF tracer can attach or filter by PID.
-   - Write containment tests in `tests/test_launcher.py` (or Rust integration tests) verifying:
+   - Enforce this exact 8-step sequence:
+     1. Parent: `fork` (parent keeps the child PID).
+     2. Child: `setsid()` / `setpgid(0, 0)` so child and descendants share one process group.
+     3. Child: `fd` hygiene — `stdin` -> `/dev/null`, `stdout`/`stderr` -> per-run files or pipes (`dup2`), close every fd > 2 (`close_range(3, ~0U, 0)`).
+     4. Child: `setrlimit` — `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_NPROC`, `RLIMIT_FSIZE`, `RLIMIT_NOFILE`.
+     5. Child: Apply **Landlock** ruleset (`read_only_paths`, `read_write_paths`, TCP deny), then `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)`, then **seccomp-bpf** (deny `deny_syscalls` + deny `AF_INET`/`AF_INET6` non-TCP sockets in `deny_all` mode).
+     6. Child: `execve` with a minimal allowlisted environment (`PATH`, `HOME=workspace`, `LANG` from `env_allowlist`), never the launcher's full environment.
+     7. Parent: wall-clock `timeout_s` — send `SIGTERM` to `-pgid`, wait `kill_grace_s`, then send `SIGKILL` to `-pgid`.
+     8. Parent: `waitpid` to reap all children (no zombies); truncate `stdout`/`stderr` past `max_output_bytes` (`truncated=true`); emit **Run Result JSON**.
+   - Emit the child PID cleanly to stderr/metadata file so Track A's eBPF tracer can filter by PID.
+   - Write containment & execution-control tests in `tests/test_launcher.py` (or Rust integration tests) verifying:
      - Allowed: write inside `workspace_dir`.
-     - Denied: write outside `workspace_dir`.
-     - Denied: read `~/.ssh` or unpermitted host file.
-     - Denied: outbound TCP connect.
-     - Denied: `ptrace` syscall (`EPERM`/`SIGSYS`).
+     - Denied: write outside `workspace_dir`, read `~/.ssh`, outbound TCP connect, UDP/DNS exfil, `ptrace` syscall (`EPERM`/`SIGSYS`).
+     - Controlled: infinite loop (`timed_out`), fork bomb (`RLIMIT_NPROC`), memory bomb (`RLIMIT_AS`), large file write (`RLIMIT_FSIZE`), output flood (`truncated=true`), inherited fd read, `os.environ` leak check, grandchild ignoring `SIGTERM` (killed by `-pgid` `SIGKILL`).
 
 3. **Docker Baseline & Latency Benchmark (`src/bench/`)** — branch: `feat/docker-benchmark`
    - Add a minimal Docker runner wrapper accepting the same command input as the Rust launcher.
@@ -51,15 +52,41 @@
 
 ---
 
-## 3. Shared Policy Contract (Input to Launcher)
+## 3. Shared Policy & Run Result Contracts (CONTRACT CHANGES — Confirm With Track A)
 
+### Policy Schema (Input to Launcher)
 ```json
 {
   "workspace_dir": "/tmp/agentsandbox/run-001",
   "read_only_paths": ["/usr", "/bin", "/lib", "/lib64", "/etc/ld.so.cache"],
   "read_write_paths": ["/tmp/agentsandbox/run-001"],
   "deny_syscalls": ["ptrace", "mount", "umount2", "io_uring_setup", "keyctl"],
-  "network_mode": "deny_all_tcp"
+  "network_mode": "deny_all",
+  "timeout_s": 10,
+  "kill_grace_s": 2,
+  "limits": {
+    "cpu_s": 10,
+    "memory_mb": 256,
+    "max_procs": 64,
+    "max_file_mb": 50,
+    "max_fds": 64
+  },
+  "env_allowlist": ["PATH", "LANG"],
+  "max_output_bytes": 1048576
+}
+```
+
+### Run Result Schema (Output of Launcher)
+```json
+{
+  "run_id": "run-001",
+  "exit_code": 0,
+  "signal": null,
+  "timed_out": false,
+  "duration_ms": 12,
+  "stdout": "",
+  "stderr": "",
+  "truncated": false
 }
 ```
 
@@ -96,6 +123,6 @@ _Invariant:_ Never weaken or bypass policy enforcement on errors. Fail closed.
 ## 6. Done Criteria (Track B v0.1)
 
 - [ ] `scripts/env_check.sh` passes on Ubuntu 24.04 VM.
-- [ ] Rust launcher builds cleanly (`cargo build --release`) and passes all 5 containment tests.
-- [ ] Outbound TCP is blocked by default under `network_mode: "deny_all_tcp"`.
+- [ ] Rust launcher builds cleanly (`cargo build --release`), implements the 8-step fork-to-exec sequence, and emits valid Run Result JSON.
+- [ ] All containment & execution-control tests pass (workspace write, host write, `~/.ssh`, TCP & UDP/DNS `deny_all`, `ptrace`, timeout/kill, rlimits, fd/env hygiene, output flood, grandchild kill).
 - [ ] Docker benchmark script records `p50`/`p95`/`p99` cold-start latency across >= 100 runs.

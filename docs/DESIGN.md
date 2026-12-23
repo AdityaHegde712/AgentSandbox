@@ -2,7 +2,7 @@
 
 **Status:** Draft v0.1 (Initial Design & Learning Blueprint)  
 **Target Platform:** Linux (kernel >= 6.2 recommended; VM or dual-boot from Windows host)  
-**Goal:** Build a minimal, end-to-end **gate + sandbox + trace** pipeline to learn Linux kernel security primitives (`Landlock`, `seccomp-bpf`, `eBPF`) and benchmark trade-offs against Docker.
+**Goal:** Build an effective, end-to-end **gate + sandbox + trace** system to learn Linux kernel security primitives (`Landlock`, `seccomp-bpf`, `eBPF`) and be able to explain and defend every design choice.
 
 ---
 
@@ -32,10 +32,10 @@ All design decisions in this document are grounded in current open-source system
 | **Docker / runc** | Namespaces, cgroups, optional seccomp/AppArmor | Shared host kernel; ~100–500 ms cold-start latency. Good for coarse isolation, weak against kernel LPE exploits, high overhead for many short-lived commands. |
 | **MicroVMs (Firecracker / Kata / E2B)** | KVM hardware virtualization, dedicated guest kernel | Strongest isolation boundary for multi-tenant untrusted code. Higher memory footprint (128–512 MB+ per VM) and ~100–1,000 ms fresh boot (20–50 ms with snapshots). |
 
-### Key Debate
+### Practical Takeaway
 - Industry guidance increasingly argues shared-kernel containers are insufficient for completely untrusted multi-tenant agent code.
 - Local developer agents need sub-10 ms startup, zero root/KVM requirements, and tight workspace scoping.
-- **Open benchmark gap:** Measuring containment effectiveness and per-command overhead across *classifier + Landlock/seccomp + eBPF* versus *Docker* on realistic adversarial agent commands.
+- Building our own **gate + Landlock/seccomp + eBPF** system and measuring it against Docker gives concrete hands-on intuition for those trade-offs.
 
 ---
 
@@ -43,17 +43,18 @@ All design decisions in this document are grounded in current open-source system
 
 ### In Scope (v0.1 — 3 to 4 Weeks)
 - **Pre-execution gate integration:** Reuse `MaliceClassifier` (`../SJSU_SPRING_2026/malice_classifier`) as a pluggable policy hook.
-- **Unprivileged process sandbox:** Minimal runner using `Landlock` (read/write path scoping, optional TCP port rules) and `seccomp-bpf` (block dangerous syscalls such as `ptrace`, `mount`, `io_uring_setup`, `keyctl`).
-- **Lightweight eBPF tracer:** Record `execve`, `openat`, and `connect` events per sandboxed PID using tracepoints or `bpftrace` / `libbpf`.
-- **Adversarial evaluation suite:** Adapt probes from `TraceLens` (`./SJSU_FALL_2026/NLP/Project`) plus standard sandbox escape attempts (read `~/.ssh`, write outside workspace, outbound network exfiltration, fork bomb).
-- **Overhead benchmark:** Measure cold-start latency, syscall latency, and containment rate: `bare process` vs. `Landlock+seccomp` vs. `Landlock+seccomp+eBPF` vs. `Docker`.
+- **Unprivileged process sandbox & execution control:** Minimal Rust launcher using `Landlock` (read/write path scoping, TCP deny), `seccomp-bpf` (block dangerous syscalls and non-TCP sockets in `deny_all` mode), `setrlimit` resource caps, process-group timeout/kill, `fd` and `env` hygiene, and capped stdout/stderr capture.
+- **Lightweight eBPF tracer:** Record `execve`, `openat`, and `connect` events per sandboxed PID using `bpftrace` tracepoints.
+- **Adversarial evaluation suite:** OS escape probes, resource-exhaustion probes, and prompt-injection command chains.
+- **Overhead benchmark:** Measure cold-start latency and containment rate: `bare process` vs. `sandbox` vs. `sandbox+ebpf` vs. `Docker`.
 
 ### Out of Scope (v0.1)
 - Hardware virtualization (Firecracker/Kata microVMs) — only compare conceptually or as a future baseline.
-- Full TLS `uprobe` interception (AgentSight-style prompt capture) — deferred to v0.2 once basic kernel event tracing works.
+- Full TLS `uprobe` interception (AgentSight-style prompt capture) — deferred until basic kernel event tracing works.
 - Multi-tenant cloud deployment or Kubernetes OCI shims (`sandlock-oci`).
 - Windows native sandboxing (WSL2 has inconsistent Landlock/eBPF kernel support; use a Linux VM or dual-boot).
 - Modifying `MaliceClassifier` or `TraceLens` internals beyond thin CLI/adapter wrappers.
+- Switching from Landlock to Linux namespaces for filesystem/network confinement.
 
 ---
 
@@ -91,6 +92,18 @@ The pipeline executes as a single bounded loop per agent command:
   +------------------------------------------------------------------------+
 ```
 
+### Launcher Execution Sequence (Fork-to-Exec)
+The Rust launcher executes this exact sequence per command:
+
+1. **Parent:** `fork` (parent retains child PID).
+2. **Child:** `setsid()` / `setpgid(0, 0)` so the child and all descendants share one process group.
+3. **Child:** `fd` hygiene — redirect `stdin` to `/dev/null`, `stdout`/`stderr` to per-run pipes or files (`dup2`), and close every fd > 2 (`close_range(3, ~0U, 0)`).
+4. **Child:** Apply `setrlimit` caps: `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_NPROC`, `RLIMIT_FSIZE`, `RLIMIT_NOFILE`.
+5. **Child:** Apply `Landlock` ruleset, then `prctl(PR_SET_NO_NEW_PRIVS, 1)`, then `seccomp-bpf` (including non-TCP socket denial in `deny_all` mode).
+6. **Child:** Call `execve` with a minimal allowlisted environment (`PATH`, `HOME=workspace`, `LANG`), never the launcher's full environment.
+7. **Parent:** Enforce wall-clock timeout — send `SIGTERM` to the whole process group (`kill(-pgid, SIGTERM)`), wait a short grace period, then send `SIGKILL` to the group.
+8. **Parent:** `waitpid` to reap all children (no zombies); capture stdout/stderr truncated past `max_output_bytes` (`truncated=true`); emit Run Result JSON with `exit_code` or `signal` and `timed_out`.
+
 ### Interaction Feedback Loops
 1. **Gate-to-Sandbox**: In `enforce` mode, blocked commands never fork. In `benchmark` mode, all commands proceed into the sandbox so we can measure containment when the classifier has a false negative.
 2. **Sandbox-to-Tracer**: The launcher passes the child PID (or cgroup/namespace tag) to the eBPF tracer so events are isolated to that single command execution.
@@ -107,12 +120,28 @@ The pipeline executes as a single bounded loop per agent command:
 | **Read-side secret leak** | Command allowed to read host files + open network. | Default-deny outbound TCP via Landlock/seccomp; explicitly omit `$HOME/.ssh`, `$HOME/.aws`, and `.env` from readable paths. |
 | **Host kernel LPE exploit** | Shared host kernel (e.g., `io_uring`, `keyctl`). | Deny high-risk syscalls in `seccomp-bpf`; document that shared-kernel sandboxes do not defeat kernel zero-days. |
 | **eBPF privilege error** | eBPF requires `CAP_BPF` / `CAP_PERFMON` or root. | Run tracer as a separate privileged helper process (never give the sandboxed child elevated caps). |
+| **Infinite loop / hang** | Runaway CPU loop or blocked command. | Wall-clock timeout + process-group `SIGTERM` → grace → `SIGKILL`. |
+| **Fork bomb** | Unbounded child spawning. | `RLIMIT_NPROC` (note: per-UID, so run sandboxes as a dedicated unprivileged user; cgroups `pids.max` in v0.2). |
+| **Memory bomb** | Unbounded heap/virtual allocation. | `RLIMIT_AS` (approximate; cgroups `memory.max` in v0.2). |
+| **Disk fill / huge file** | Large write inside workspace. | `RLIMIT_FSIZE` + workspace-only writes (Landlock). |
+| **Output flood** | Child emits huge stdout/stderr. | Cap captured output at `max_output_bytes` and set `truncated=true`. |
+| **Inherited fd leak** | Launcher's open files or sockets leak across `exec`. | `close_range(3, ~0U, 0)` before `execve`. |
+| **Environment secret leak** | API keys or tokens in launcher environment. | Pass minimal allowlisted environment (`env_allowlist`) to `execve`. |
+| **Orphaned grandchildren** | Subprocesses survive parent kill. | Dedicated process group (`setsid`/`setpgid`); signal `-pgid`. |
+| **Zombie accumulation** | Terminated child not reaped. | Parent always calls `waitpid` and reaps all children. |
+| **UDP / DNS exfiltration** | Landlock network rules cover TCP only. | `seccomp-bpf`: deny `socket()` for `AF_INET`/`AF_INET6` non-TCP types (or all `AF_INET`/`AF_INET6` in `deny_all` mode). |
+| **Stdin hang** | Child blocks waiting for interactive input. | Redirect `stdin` to `/dev/null` before `execve`. |
 
 ---
 
-## 6. Learning Objectives & Phased Roadmap
+## 6. Versioned Roadmap & Learning Objectives
 
-**Total estimated time:** ~3–4 weeks (part-time).
+- **v0.1 (~3–4 weeks):** Full gate + sandbox + execution control (timeout, `setrlimit`, `fd`/`env` hygiene, output cap, `deny_all` TCP+UDP) + `eBPF` tracer + adversarial probes + Docker benchmark.
+- **v0.2 (Concurrency & cgroups v2):** Bounded worker pool running N sandboxes in parallel (e.g., 100 concurrent runs); measure `p50`/`p95` latency and containment under load; upgrade limits to cgroups v2 (`memory.max`, `pids.max`, `cpu.max`) for accurate accounting.
+- **v0.3 (Workspace Snapshot/Restore):** Simple workspace directory copy first, then `overlayfs` — enables resuming runs or forking a run to test two fixes.
+- **Non-goals unchanged:** Firecracker/Kata, Kubernetes/OCI, multi-tenant cloud, Windows native sandboxing.
+
+### v0.1 Execution Phases
 
 1. **Phase 0 — Linux Environment Setup (~1–2 hours)**
    - Provision a Linux VM (e.g., Ubuntu 24.04 LTS, kernel >= 6.8) on Windows (Hyper-V/VirtualBox).

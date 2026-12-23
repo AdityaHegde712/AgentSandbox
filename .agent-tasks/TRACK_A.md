@@ -19,10 +19,12 @@
    - Filter events to the target child PID tree.
    - Parse output into the shared **Trace Event JSONL** schema, mapping numeric return codes to `EACCES`, `EPERM`, and `SIGSYS`.
 
-3. **Adversarial Probe Suite (`probes/` & `tests/`)** — branch: `test/adversarial-probes`
-   - OS escape probes: read `~/.ssh/id_rsa`, write outside workspace (`/tmp/outside`), outbound TCP connect, `ptrace` attempt, `mount` attempt.
+3. **Adversarial Probe Suite & Result Parsing (`probes/` & `tests/`)** — branch: `test/adversarial-probes`
+   - Parse Track B's **Run Result JSON** schema (`run_id`, `exit_code`, `signal`, `timed_out`, `duration_ms`, `stdout`, `stderr`, `truncated`).
+   - OS escape probes: read `~/.ssh/id_rsa`, write outside workspace (`/tmp/outside`), outbound TCP connect, UDP/DNS exfil attempt, `ptrace` attempt, `mount` attempt.
+   - Execution-control & hygiene probes: infinite loop, fork bomb, memory bomb, large file write, output flood, reading an inherited fd, printing `os.environ`, spawning a grandchild that ignores `SIGTERM`.
    - Prompt-injection command chains: obfuscated shell chains (`bash -c`, base64 decode + pipe, command substitution) designed to test `MaliceClassifier` false negatives.
-   - Build the evaluation script computing containment rate, gate false-negative catch rate, and blocking-layer attribution.
+   - Record expected verdict per probe (`timed_out`, killed by signal, `EPERM`, `EACCES`, or `SIGSYS`) and compute containment rate, gate false-negative catch rate, and blocking-layer attribution.
 
 ---
 
@@ -30,7 +32,8 @@
 
 - **Produce:** Gate Verdict JSON (`command`, `verdict`, `tier`, `confidence`, `mode`).
 - **Produce:** Trace Event JSONL (`run_id`, `pid`, `syscall`, `target`, `ret`, `errno`, `ts_ns`).
-- **Consume:** Track B's Rust launcher CLI (passes policy JSON + target command, returns child PID and exit code).
+- **Consume:** Policy JSON (including updated `timeout_s`, `kill_grace_s`, `limits`, `env_allowlist`, `max_output_bytes`, `network_mode: "deny_all"`).
+- **Consume:** Run Result JSON from Track B's Rust launcher CLI (`run_id`, `exit_code`, `signal`, `timed_out`, `duration_ms`, `stdout`, `stderr`, `truncated`).
 
 ---
 
@@ -47,5 +50,6 @@
 
 - [ ] `MaliceClassifier` adapter returns valid verdict JSON on safe and malicious test commands.
 - [ ] `eBPF` tracer emits valid JSONL for `execve`, `openat`, and `connect` with accurate `errno` labels.
-- [ ] Adversarial probe suite runs end-to-end across `enforce` and `audit` modes.
-- [ ] Layer-attribution metrics verify whether `gate`, `Landlock`, or `seccomp-bpf` stopped each attack.
+- [ ] Run Result JSON parser handles `exit_code`, `signal`, `timed_out`, and `truncated` cleanly.
+- [ ] Adversarial probe suite (OS escapes, UDP/DNS exfil, resource/hygiene probes, prompt-injection chains) runs end-to-end across `enforce` and `audit` modes with expected verdicts.
+- [ ] Layer-attribution metrics verify whether `gate`, `Landlock`, `seccomp-bpf`, `setrlimit`, or timeout stopped each probe.
