@@ -9,14 +9,15 @@
 ## 1. Confirmed Scope & Non-Goals
 
 ### In Scope (v0.1)
-- **Track A (User — Agentic Security, ML & Observability):**
+- **Track A (User — Agentic Security, ML, Observability & Eval/Benchmarking):**
   - Direct Python adapter for `MaliceClassifier` (`../SJSU_SPRING_2026/malice_classifier`) regex + TF-IDF model.
   - `eBPF` tracer (`bpftrace` → structured JSONL) capturing `execve`, `openat`, and `connect` with return codes.
   - Run Result schema parsing and adversarial probe suite: OS escapes (`~/.ssh` read, workspace escape, TCP/UDP exfil, `ptrace`/fork), resource/hygiene probes (infinite loop, fork bomb, memory bomb, large file, output flood, inherited fd, `os.environ`, grandchild ignoring `SIGTERM`), and prompt-injection command chains.
-- **Track B (Nitish — OS Security & Systems):**
+  - Docker baseline wrapper & latency benchmark (`src/bench/`): `bare` vs. `sandbox` vs. `docker` `p50`/`p95`/`p99` cold-start latency over >= 100 runs, raw CSV/JSONL output to `data/benchmarks/`.
+- **Track B (Nitish — OS Security & Rust Launcher):**
   - Phase 0 `env_check.sh` verifying Landlock ABI >= 3, `seccomp`, and `bpftrace`/`bpftool`.
   - Minimal Rust launcher binary applying the 8-step fork-to-exec sequence: process group, `fd` hygiene (`close_range`, `/dev/null` stdin), `setrlimit`, `Landlock` (`deny_all` TCP), `PR_SET_NO_NEW_PRIVS`, `seccomp-bpf` (syscalls + non-TCP sockets), minimal allowlisted `execve` env, wall-clock timeout (`SIGTERM` → grace → `SIGKILL` to `-pgid`), `waitpid` reaping, and capped output capture.
-  - Containment unit/integration tests + Docker baseline benchmark (`p50`/`p95`/`p99` cold-start latency).
+  - All containment and execution-control unit/integration tests.
 
 ### Explicit Non-Goals (v0.1)
 - Firecracker/Kata microVMs (conceptual comparison only).
@@ -129,11 +130,11 @@ Both tracks work in parallel against three frozen interfaces:
 
 ### Phase 3: Gate, Probes & Pipeline Integration
 - [ ] **Track A (`test/adversarial-probes`):** Author OS escape + prompt-injection command probe suite (`probes/`) and wire `MaliceClassifier` gate → launcher → tracer end-to-end CLI (`enforce` and `audit` modes).
-- [ ] **Track B (`feat/docker-benchmark`):** Add Docker runner wrapper matching the same probe interface.
+- [ ] **Track A (`feat/docker-benchmark`):** Add Docker runner wrapper (`src/bench/`) matching the same probe interface.
 - **Exit Criteria:** Full pipeline runs all probes in `bare`, `sandbox`, `sandbox+ebpf`, and `docker` modes without crashes.
 
 ### Phase 4: Benchmark & Evaluation Report
-- [ ] **Track B:** Run cold-start latency benchmark (`p50`/`p95`/`p99` over >= 100 runs per mode).
+- [ ] **Track A:** Run cold-start latency benchmark (`p50`/`p95`/`p99` over >= 100 runs per mode) and save raw CSV/JSONL to `data/benchmarks/`.
 - [ ] **Track A:** Compute containment rate, gate false-negative catch rate, and eBPF layer attribution (`EACCES` vs. `EPERM` vs. `SIGSYS`).
 - [ ] **Joint (`docs:`):** Publish benchmark summary in `docs/BENCHMARK_REPORT.md`.
 - **Exit Criteria:** Report reproduces all numbers from saved CLI outputs.

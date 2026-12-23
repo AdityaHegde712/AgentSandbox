@@ -63,3 +63,9 @@
 - **Context:** Landlock network rules govern TCP ports only, leaving UDP/DNS and raw sockets unrestricted.
 - **Decision:** In `network_mode: "deny_all"`, use `seccomp-bpf` to deny `socket()` for `AF_INET`/`AF_INET6` non-TCP types (or all `AF_INET`/`AF_INET6`).
 - **Consequence:** Closes UDP/DNS exfiltration without requiring network namespaces.
+
+## ADR-011: Rebalance `feat/docker-benchmark` to Track A
+- **Status:** Accepted (v0.1)
+- **Context:** Track B's scope expanded with execution-control items (`setrlimit`, `fd`/`env` hygiene, process-group timeout/kill, `waitpid`, output cap).
+- **Decision:** Move `feat/docker-benchmark` (`src/bench/`) to Track A so Track B stays focused on `chore/env-check` and `feat/rust-launcher`.
+- **Consequence:** Balanced workload across both tracks; evaluation and benchmarking live together in Track A.

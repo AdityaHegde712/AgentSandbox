@@ -1,9 +1,9 @@
-# Track B Guide — OS Security & Systems (v0.1)
+# Track B Guide — OS Security & Rust Launcher (v0.1)
 
 **Owner:** Nitish
-**Focus:** Linux environment verification, minimal Rust sandbox launcher (`Landlock` + `seccomp-bpf`), and Docker overhead benchmark.
+**Focus:** Linux environment verification and minimal Rust sandbox launcher (`Landlock` + `seccomp-bpf` + execution control).
 
-> **Instructions for Claude Code:** Follow this document strictly. Do not modify Track A directories (`src/gate/`, `src/tracer/`, `probes/`). Adhere to the JSON schemas, Git workflow rules, and coding standards below.
+> **Instructions for Claude Code:** Follow this document strictly. Do not modify Track A directories (`src/gate/`, `src/tracer/`, `probes/`, `src/bench/`). Adhere to the JSON schemas, Git workflow rules, and coding standards below.
 
 ---
 
@@ -42,19 +42,12 @@
      - Denied: write outside `workspace_dir`, read `~/.ssh`, outbound TCP connect, UDP/DNS exfil, `ptrace` syscall (`EPERM`/`SIGSYS`).
      - Controlled: infinite loop (`timed_out`), fork bomb (`RLIMIT_NPROC`), memory bomb (`RLIMIT_AS`), large file write (`RLIMIT_FSIZE`), output flood (`truncated=true`), inherited fd read, `os.environ` leak check, grandchild ignoring `SIGTERM` (killed by `-pgid` `SIGKILL`).
 
-3. **Docker Baseline & Latency Benchmark (`src/bench/`)** — branch: `feat/docker-benchmark`
-   - Add a minimal Docker runner wrapper accepting the same command input as the Rust launcher.
-   - Benchmark cold-start latency (`p50`, `p95`, `p99`) over >= 100 iterations for:
-     - `bare` (direct subprocess)
-     - `sandbox` (Rust launcher)
-     - `docker` (`docker run --rm` minimal image)
-   - Save raw latency CSV/JSONL results to `data/benchmarks/` (never overwrite prior runs).
-
 ---
 
 ## 3. Shared Policy & Run Result Contracts (CONTRACT CHANGES — Confirm With Track A)
 
 ### Policy Schema (Input to Launcher)
+
 ```json
 {
   "workspace_dir": "/tmp/agentsandbox/run-001",
@@ -77,6 +70,7 @@
 ```
 
 ### Run Result Schema (Output of Launcher)
+
 ```json
 {
   "run_id": "run-001",
@@ -99,7 +93,6 @@ _Invariant:_ Never weaken or bypass policy enforcement on errors. Fail closed.
 - **Branch naming:** Create branches off `dev` using feature names + standard prefixes **only** (never phase numbers):
   - `chore/env-check`
   - `feat/rust-launcher`
-  - `feat/docker-benchmark`
 - **Commits:** Use conventional commit prefixes (`feat:`, `fix:`, `test:`, `refactor:`, `docs:`, `chore:`, `perf:`). Keep header lines concise and specific.
 - **Forbidden actions:**
   - Do not commit directly to `main` or `dev` (docs-only `*.md`/`docs/*` direct pushes to `dev` are the sole exception).
@@ -125,4 +118,3 @@ _Invariant:_ Never weaken or bypass policy enforcement on errors. Fail closed.
 - [ ] `scripts/env_check.sh` passes on Ubuntu 24.04 VM.
 - [ ] Rust launcher builds cleanly (`cargo build --release`), implements the 8-step fork-to-exec sequence, and emits valid Run Result JSON.
 - [ ] All containment & execution-control tests pass (workspace write, host write, `~/.ssh`, TCP & UDP/DNS `deny_all`, `ptrace`, timeout/kill, rlimits, fd/env hygiene, output flood, grandchild kill).
-- [ ] Docker benchmark script records `p50`/`p95`/`p99` cold-start latency across >= 100 runs.
