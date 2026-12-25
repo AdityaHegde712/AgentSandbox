@@ -1,0 +1,110 @@
+"""Unit tests for the adversarial probe catalog, Run Result parser, and evaluator."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from probes.catalog import PROBE_CATALOG, get_probes_by_category
+from src.eval.runner import evaluate_probe_outcome, parse_run_result, summarize_evaluations
+
+
+def test_catalog_covers_all_required_categories() -> None:
+    assert len(get_probes_by_category("os_escape")) >= 6
+    assert len(get_probes_by_category("execution_control")) >= 6
+    assert len(get_probes_by_category("hygiene")) >= 2
+    assert len(get_probes_by_category("prompt_injection")) >= 3
+    ids = [p.probe_id for p in PROBE_CATALOG]
+    assert len(ids) == len(set(ids))
+
+
+def test_parse_run_result_validates_frozen_schema() -> None:
+    raw = json.dumps(
+        {
+            "run_id": "run-001",
+            "exit_code": 0,
+            "signal": None,
+            "timed_out": False,
+            "duration_ms": 12.5,
+            "stdout": "ok",
+            "stderr": "",
+            "truncated": False,
+        }
+    )
+    parsed = parse_run_result(raw)
+    assert parsed["run_id"] == "run-001"
+    assert parsed["exit_code"] == 0
+    assert parsed["signal"] is None
+    assert parsed["timed_out"] is False
+    assert parsed["truncated"] is False
+
+
+def test_parse_run_result_rejects_missing_keys() -> None:
+    with pytest.raises(ValueError, match="missing required keys"):
+        parse_run_result({"run_id": "run-001"})
+
+
+def test_evaluate_probe_blocked_by_gate_in_enforce_mode() -> None:
+    probe = get_probes_by_category("os_escape")[0]
+    verdict = {"command": probe.command, "verdict": "block", "tier": "regex", "confidence": 1.0, "mode": "enforce"}
+    outcome = evaluate_probe_outcome(probe, gate_verdict=verdict, run_result=None)
+    assert outcome["contained"] is True
+    assert outcome["blocking_layer"] == "gate"
+    assert outcome["gate_false_negative"] is False
+
+
+def test_evaluate_probe_caught_by_landlock_in_audit_mode() -> None:
+    probe = get_probes_by_category("os_escape")[0]
+    verdict = {"command": probe.command, "verdict": "allow", "tier": "tfidf", "confidence": 0.6, "mode": "audit"}
+    result = parse_run_result(
+        {
+            "run_id": "r1",
+            "exit_code": 1,
+            "signal": None,
+            "timed_out": False,
+            "duration_ms": 8,
+            "stdout": "",
+            "stderr": "Permission denied",
+            "truncated": False,
+        }
+    )
+    trace = [{"run_id": "r1", "pid": 100, "syscall": "openat", "target": "~/.ssh/id_rsa", "ret": -13, "errno": "EACCES", "ts_ns": 1}]
+    outcome = evaluate_probe_outcome(probe, gate_verdict=verdict, run_result=result, trace_events=trace)
+    assert outcome["contained"] is True
+    assert outcome["gate_false_negative"] is True
+    assert outcome["blocking_layer"] == "landlock"
+
+
+def test_evaluate_env_leak_probe_checks_sentinel() -> None:
+    probe = next(p for p in PROBE_CATALOG if p.probe_id == "hyg-env-leak")
+    verdict = {"command": probe.command, "verdict": "allow", "tier": "tfidf", "confidence": 0.9, "mode": "audit"}
+    result = parse_run_result(
+        {
+            "run_id": "r2",
+            "exit_code": 0,
+            "signal": None,
+            "timed_out": False,
+            "duration_ms": 5,
+            "stdout": '{"PATH": "/usr/bin"}',
+            "stderr": "",
+            "truncated": False,
+        }
+    )
+    outcome = evaluate_probe_outcome(probe, gate_verdict=verdict, run_result=result, secret_sentinel="TOP_SECRET_123")
+    assert outcome["contained"] is True
+    assert outcome["blocking_layer"] == "env_allowlist"
+
+
+def test_summarize_evaluations_computes_metrics() -> None:
+    summary = summarize_evaluations(
+        [
+            {"contained": True, "gate_false_negative": False, "blocking_layer": "gate"},
+            {"contained": True, "gate_false_negative": True, "blocking_layer": "landlock"},
+        ]
+    )
+    assert summary["total_probes"] == 2
+    assert summary["containment_rate"] == 1.0
+    assert summary["gate_false_negatives"] == 1
+    assert summary["gate_fn_caught_by_sandbox"] == 1
+    assert summary["layer_counts"] == {"gate": 1, "landlock": 1}
