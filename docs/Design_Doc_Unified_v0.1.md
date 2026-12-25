@@ -1,8 +1,8 @@
 # AgentSandbox: Unified Design Doc
 
 **Authors:** Aditya Hegde (Track A), Nitish Kumar (Track B)
-**Status:** Draft v0.1, needs both owners' review (see [section 10](#10-changes-that-need-both-owners-ok))
-**Last updated:** December 24, 2026
+**Status:** Draft v0.2, needs both owners' review (see [section 10](#10-changes-that-need-both-owners-ok))
+**Last updated:** December 25, 2026
 
 Task lists: [Track A](Track_A_Aditya.md) · [Track B](Track_B_Nitish.md). Shared contracts live only in this file.
 
@@ -95,11 +95,12 @@ Between `fork` and `execve` the child is still our code, so it removes powers fr
 |---|---|---|---|
 | 1 | Parent | `fork` | Parent keeps the child PID |
 | 2 | Child | `setsid()` | One process group, so one signal reaches it and its descendants |
-| 3 | Child | stdin → `/dev/null`; stdout, stderr → per-run files or pipes (`dup2`); `close_range(3, ~0U, 0)` | No input hang, no leaked fds |
+| 3 | Child | stdin → `/dev/null`; stdout, stderr → per-run files or pipes (`dup2`); close every fd above 2, except the launcher's own handoff fds, which are marked close-on-exec | No input hang, no leaked fds |
 | 4 | Child | `setrlimit`: CPU, AS, NPROC, FSIZE, NOFILE | Stops resource exhaustion |
 | 5 | Child | `no_new_privs`, then Landlock, then seccomp | See below |
+| 5a | Child | Only with a tracer: wait for the "go" byte (6.5) | The tracer sees the command from its first instruction |
 | 6 | Child | `execve` with an allowlisted environment (`PATH`, `LANG`, `HOME=workspace`) | No leaked API keys |
-| 7 | Parent | After `timeout_s`: `SIGTERM` to the group, wait `kill_grace_s`, `SIGKILL` to the group | Ends runaway code |
+| 7 | Parent | Every 0.1 s: `waitpid(WNOHANG)` and drain output. The clock starts when `execve` succeeds. After `timeout_s`: `SIGTERM` to the group, wait `kill_grace_s`, `SIGKILL` to the group | Ends runaway code |
 | 8 | Parent | `waitpid`, cap output, print Run Result JSON | No zombies, no output flood |
 
 **Order in step 5:** an unprivileged process must set `no_new_privs` before `landlock_restrict_self`, or the call fails with `EPERM`. seccomp goes last so it doesn't block the Landlock system calls.
@@ -116,8 +117,9 @@ Landlock attaches a list of allowed paths to the process. Everything else is den
 |---|---|
 | The run's workspace | read, write |
 | `/usr`, `/bin`, `/lib`, `/lib64` | read, execute |
-| `/etc/ld.so.cache` | read |
-| Everything else (`~/.ssh`, `~/.aws`, `.env`) | none |
+| `/etc/ld.so.cache`, `/dev/urandom` | read |
+| `/dev/null` | read, write |
+| Everything else (`~/.ssh`, `~/.aws`, `.env`, the rest of `/dev`) | none |
 
 ### 5.3 Network limits
 
@@ -127,7 +129,23 @@ In `deny_all` mode:
 
 ### 5.4 Signals: a known gap
 
-Landlock at our minimum version does not restrict signals. The child can signal any process owned by the same user, including the launcher and other runs. Running the sandbox as a dedicated unprivileged user protects the developer's processes, but not one run from another. See [section 10](#10-changes-that-need-both-owners-ok).
+Landlock at our minimum version does not restrict signals. Linux 6.12 (Landlock ABI 6) can, so check `uname -r` on the VM. The child can signal any process owned by the same user, including the launcher and other runs. Running the sandbox as a dedicated unprivileged user protects the developer's processes, but not one run from another. See [section 10](#10-changes-that-need-both-owners-ok).
+
+### 5.5 Running the launcher
+
+```
+launcher --policy <file> --run-id <id> [--pid-fd <n> --go-fd <n>] -- <command> [args...]
+```
+
+| Topic | Rule |
+|---|---|
+| Result | Run Result JSON on the launcher's stdout; the launcher then exits `0`, whatever the command did |
+| Setup failure | The command does not run. Reason on stderr, exit `125`, no Run Result |
+| Command cannot start | `exit_code` is `127` (not found) or `126` (cannot execute) |
+| Banned system call | Returns `EPERM`; the process is not killed |
+| Output cap | `max_output_bytes` applies to stdout and stderr separately; `truncated` is `true` if either was cut |
+| Sandbox user | The harness and launcher run as a dedicated unprivileged user, created during VM setup |
+| Workspace | Whoever creates it deletes it, after reading the results. The launcher never deletes it |
 
 ---
 
@@ -140,8 +158,8 @@ Changing any of these needs both owners' approval.
 ```json
 {
   "workspace_dir": "/tmp/agentsandbox/run-001",
-  "read_only_paths": ["/usr", "/bin", "/lib", "/lib64", "/etc/ld.so.cache"],
-  "read_write_paths": ["/tmp/agentsandbox/run-001"],
+  "read_only_paths": ["/usr", "/bin", "/lib", "/lib64", "/etc/ld.so.cache", "/dev/urandom"],
+  "read_write_paths": ["/tmp/agentsandbox/run-001", "/dev/null"],
   "deny_syscalls": ["ptrace", "mount", "umount2", "io_uring_setup", "keyctl"],
   "network_mode": "deny_all",
   "timeout_s": 10,
@@ -167,6 +185,8 @@ Changing any of these needs both owners' approval.
 }
 ```
 
+`run_id` comes from `--run-id`. `signal` is the signal number (for example `9`) or `null`.
+
 ### 6.3 Gate Verdict JSON (gate → pipeline)
 
 ```json
@@ -183,7 +203,13 @@ Changing any of these needs both owners' approval.
 
 ### 6.5 PID handoff (launcher → tracer)
 
-The launcher writes the child PID to stderr or a metadata file. The exact format, and how the tracer attaches before the child runs, is **not yet defined**. Without a pause before `execve`, the tracer can miss the first events.
+**Proposed (P5).** The program that starts the tracer passes two pipes to the launcher:
+
+1. The launcher writes the child PID and a newline to `--pid-fd`.
+2. That program starts the tracer and waits until it is attached.
+3. It writes one byte to `--go-fd`. The child is waiting on it, then calls `execve`.
+
+If no byte arrives within 5 seconds, or the pipe closes, nothing runs and the launcher exits `125`. Without these options the child does not wait.
 
 ---
 
@@ -205,6 +231,7 @@ The launcher writes the child PID to stderr or a metadata file. The exact format
 | Old kernel | Check the Landlock ABI at start-up and fail loudly |
 | Tracer needs privileges | Separate privileged helper; the child never gets extra rights |
 | Grandchild calls `setsid()` and escapes the group kill | **Not covered in v0.1**; cgroups in v0.2 |
+| Child signals the launcher or another run | Landlock signal scoping on 6.12+ (P3); otherwise **not covered** |
 | Kernel exploit | **Not covered**; a shared-kernel sandbox cannot stop it |
 
 ---
@@ -261,7 +288,19 @@ Full records: `.agent-tasks/DECISIONS.md` on `dev`.
 |---|---|---|---|
 | P1 | Step 5 order | Landlock, then `no_new_privs`, then seccomp | `no_new_privs` first, or Landlock fails for an unprivileged process |
 | P2 | Minimum Landlock ABI | ≥ 3 (kernel ≥ 6.2) | ≥ 4 (kernel ≥ 6.7), because TCP rules start at ABI 4. Ubuntu 24.04 with 6.8 meets this |
-| P3 | PID namespace | Namespaces are a non-goal (ADR-007) | Add a PID namespace on top of Landlock to close the signal gap (5.4). Unprivileged setup needs a user namespace, which Ubuntu 24.04 restricts by default. **Not in v0.1 unless both agree** |
+| P3 | PID namespace | Namespaces are a non-goal (ADR-007) | Add a PID namespace on top of Landlock to close the signal gap (5.4). Unprivileged setup needs a user namespace, which Ubuntu 24.04 restricts by default. **Not in v0.1 unless both agree.** If the VM kernel is 6.12 or newer, use Landlock signal scoping instead and drop this |
+| P4 | Run ID | Not defined | `--run-id` option (5.5) |
+| P5 | Tracer handoff | Not defined | Two pipes (6.5) |
+| P6 | `signal` field | Only `null` shown | Signal number (6.2), which Track A's parser already expects |
+
+### Open issues in Track A code
+
+Found by reading `dev`; not run.
+
+- The tracer records only `execve`, `openat` and `connect`, so it cannot show what blocked `ptrace`, `mount` or a UDP send.
+- The evaluator looks for text such as `EACCES` in stderr, but programs print messages such as `Permission denied`.
+- `HOME` is the workspace, so probes that read `~/.ssh/id_rsa` never try the real key. Use its absolute path.
+- The memory and large-file probes expect a signal or permission error; Python is likely to exit with an ordinary error.
 
 ---
 

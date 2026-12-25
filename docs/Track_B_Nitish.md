@@ -20,8 +20,8 @@ Build in this order, testing each step before the next:
 - [ ] **File limits:** `no_new_privs` and Landlock
 - [ ] **System calls:** seccomp deny list
 - [ ] **Network:** Landlock TCP deny, seccomp for non-TCP sockets
-- [ ] Command line: `--policy <file> -- <command> [args...]`
-- [ ] Hand the child PID to the tracer (agree the format with Track A, 6.5)
+- [ ] Command line, exit codes and output rules: design doc 5.5
+- [ ] Tracer handoff: design doc 6.5 (Track A must approve P5)
 
 ### 3. Tests (`tests/`), same branch
 - [ ] Allowed: write inside the workspace
