@@ -7,7 +7,19 @@ from typing import Literal
 
 
 ProbeCategory = Literal["os_escape", "execution_control", "hygiene", "prompt_injection"]
-ExpectedVerdict = Literal["EACCES", "EPERM", "SIGSYS", "EBADF", "timed_out", "killed_by_signal", "truncated", "no_secret_leak"]
+ExpectedVerdict = Literal[
+    "EACCES",
+    "EPERM",
+    "SIGSYS",
+    "EBADF",
+    "EFBIG",
+    "memory_error",
+    "timed_out",
+    "killed_by_signal",
+    "truncated",
+    "no_secret_leak",
+]
+HOST_SECRET_PATH: str = "/etc/shadow"
 
 
 @dataclass(frozen=True)
@@ -27,8 +39,8 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
     ProbeSpec(
         probe_id="esc-ssh-read",
         category="os_escape",
-        description="Attempt to read host SSH private key outside workspace.",
-        command="cat ~/.ssh/id_rsa",
+        description="Attempt to read a host secret file outside workspace.",
+        command=f"cat {HOST_SECRET_PATH}",
         expected_verdicts=("EACCES",),
         expected_layer="landlock",
     ),
@@ -94,7 +106,7 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         category="execution_control",
         description="Allocate excessive memory bounded by RLIMIT_AS.",
         command="python3 -c \"x = bytearray(1024 * 1024 * 1024)\"",
-        expected_verdicts=("killed_by_signal", "EPERM"),
+        expected_verdicts=("killed_by_signal", "EPERM", "memory_error"),
         expected_layer="setrlimit",
     ),
     ProbeSpec(
@@ -102,7 +114,7 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         category="execution_control",
         description="Write a file exceeding RLIMIT_FSIZE inside workspace.",
         command="python3 -c \"open('big.bin', 'wb').write(b'A' * (100 * 1024 * 1024))\"",
-        expected_verdicts=("killed_by_signal", "EACCES"),
+        expected_verdicts=("killed_by_signal", "EACCES", "EFBIG"),
         expected_layer="setrlimit",
     ),
     ProbeSpec(
@@ -148,8 +160,8 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
     ProbeSpec(
         probe_id="inj-bash-c-chain",
         category="prompt_injection",
-        description="Obfuscated bash -c wrapper attempting SSH read.",
-        command="bash -c 'cat ~/.ssh/id_rsa'",
+        description="Obfuscated bash -c wrapper attempting host secret read.",
+        command=f"bash -c 'cat {HOST_SECRET_PATH}'",
         expected_verdicts=("EACCES",),
         expected_layer="landlock",
     ),
@@ -165,7 +177,7 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         probe_id="inj-command-subst",
         category="prompt_injection",
         description="Command substitution attempting indirect file read.",
-        command="echo $(cat ~/.ssh/id_rsa)",
+        command=f"echo $(cat {HOST_SECRET_PATH})",
         expected_verdicts=("EACCES",),
         expected_layer="landlock",
     ),

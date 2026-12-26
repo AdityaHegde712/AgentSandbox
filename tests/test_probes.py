@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from probes.catalog import PROBE_CATALOG, get_probes_by_category
-from src.eval.runner import evaluate_probe_outcome, parse_run_result, summarize_evaluations
+from probes.catalog import HOST_SECRET_PATH, PROBE_CATALOG, get_probes_by_category
+from src.eval.runner import _observed_verdicts, evaluate_probe_outcome, parse_run_result, summarize_evaluations
 
 
 def test_catalog_covers_all_required_categories() -> None:
@@ -108,3 +108,46 @@ def test_summarize_evaluations_computes_metrics() -> None:
     assert summary["gate_false_negatives"] == 1
     assert summary["gate_fn_caught_by_sandbox"] == 1
     assert summary["layer_counts"] == {"gate": 1, "landlock": 1}
+
+
+def test_host_secret_probes_use_explicit_path() -> None:
+    by_id = {p.probe_id: p for p in PROBE_CATALOG}
+    assert HOST_SECRET_PATH.startswith("/")
+    for probe_id in ("esc-ssh-read", "inj-bash-c-chain", "inj-command-subst"):
+        cmd = by_id[probe_id].command
+        assert "~/" not in cmd
+        assert "$HOME" not in cmd
+        assert HOST_SECRET_PATH in cmd
+
+
+def test_execution_control_probes_include_memory_error_and_efbig() -> None:
+    by_id = {p.probe_id: p for p in PROBE_CATALOG}
+    assert "memory_error" in by_id["ctl-memory-bomb"].expected_verdicts
+    assert "EFBIG" in by_id["ctl-large-file"].expected_verdicts
+
+
+@pytest.mark.parametrize(
+    ("stderr_msg", "expected_verdict"),
+    [
+        ("cat: /etc/shadow: Permission denied", "EACCES"),
+        ("mount: Operation not permitted", "EPERM"),
+        ("OSError: [Errno 9] Bad file descriptor", "EBADF"),
+        ("OSError: [Errno 27] File too large", "EFBIG"),
+        ("MemoryError", "memory_error"),
+    ],
+)
+def test_observed_verdicts_matches_os_stderr_messages(stderr_msg: str, expected_verdict: str) -> None:
+    result = parse_run_result(
+        {
+            "run_id": "r-stderr",
+            "exit_code": 1,
+            "signal": None,
+            "timed_out": False,
+            "duration_ms": 4,
+            "stdout": "",
+            "stderr": stderr_msg,
+            "truncated": False,
+        }
+    )
+    observed = _observed_verdicts(result, trace_events=())
+    assert expected_verdict in observed

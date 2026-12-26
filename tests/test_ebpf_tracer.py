@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+from pathlib import Path
 
 import pytest
 
@@ -69,3 +70,24 @@ def test_attribute_blocking_layer() -> None:
     assert attribute_blocking_layer({"errno": "SIGSYS"}) == "seccomp"
     assert attribute_blocking_layer({"errno": "EBADF"}) == "fd_hygiene"
     assert attribute_blocking_layer({"errno": "ENOENT"}) == "os_other"
+
+
+def test_parse_bpftrace_line_supports_ptrace_mount_and_socket() -> None:
+    samples = [
+        (f"2001\t20\tptrace\tpid=1\t-{errno.EPERM}", "ptrace", "EPERM"),
+        (f"2002\t20\tmount\t/tmp\t-{errno.EPERM}", "mount", "EPERM"),
+        (f"2003\t20\tsocket\tfamily=2,type=2\t-{errno.EACCES}", "socket", "EACCES"),
+    ]
+    for raw, expected_syscall, expected_errno in samples:
+        event = parse_bpftrace_line(raw, run_id="run-sec")
+        assert event is not None
+        assert event["syscall"] == expected_syscall
+        assert event["errno"] == expected_errno
+
+
+def test_trace_bt_defines_ptrace_mount_and_socket_tracepoints() -> None:
+    trace_bt = Path(__file__).resolve().parents[1] / "src" / "tracer" / "trace.bt"
+    content = trace_bt.read_text(encoding="utf-8")
+    for syscall in ("ptrace", "mount", "socket"):
+        assert f"tracepoint:syscalls:sys_enter_{syscall}" in content
+        assert f"tracepoint:syscalls:sys_exit_{syscall}" in content

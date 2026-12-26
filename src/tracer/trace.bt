@@ -1,5 +1,5 @@
 #!/usr/bin/env bpftrace
-// Trace execve, openat, and connect for a target root PID and its descendants.
+// Trace execve, openat, connect, ptrace, mount, and socket for a target root PID and its descendants.
 // Usage: sudo bpftrace src/tracer/trace.bt <target_pid>
 // Output (TSV): ts_ns\tpid\tsyscall\ttarget\tret
 
@@ -46,9 +46,60 @@ tracepoint:syscalls:sys_exit_connect
     delete(@connect_fd[tid]);
 }
 
+tracepoint:syscalls:sys_enter_ptrace
+/ @tracked[pid] /
+{
+    @ptrace_active[tid] = 1;
+    @ptrace_pid[tid] = args->pid;
+}
+
+tracepoint:syscalls:sys_exit_ptrace
+/ @tracked[pid] && @ptrace_active[tid] /
+{
+    printf("%llu\t%d\tptrace\tpid=%ld\t%ld\n", nsecs, pid, @ptrace_pid[tid], args->ret);
+    delete(@ptrace_active[tid]);
+    delete(@ptrace_pid[tid]);
+}
+
+tracepoint:syscalls:sys_enter_mount
+/ @tracked[pid] /
+{
+    @mount_target[tid] = str(args->dir_name);
+}
+
+tracepoint:syscalls:sys_exit_mount
+/ @tracked[pid] && @mount_target[tid] != "" /
+{
+    printf("%llu\t%d\tmount\t%s\t%ld\n", nsecs, pid, @mount_target[tid], args->ret);
+    delete(@mount_target[tid]);
+}
+
+tracepoint:syscalls:sys_enter_socket
+/ @tracked[pid] /
+{
+    @socket_active[tid] = 1;
+    @socket_family[tid] = args->family;
+    @socket_type[tid] = args->type;
+}
+
+tracepoint:syscalls:sys_exit_socket
+/ @tracked[pid] && @socket_active[tid] /
+{
+    printf("%llu\t%d\tsocket\tfamily=%d,type=%d\t%ld\n", nsecs, pid, @socket_family[tid], @socket_type[tid], args->ret);
+    delete(@socket_active[tid]);
+    delete(@socket_family[tid]);
+    delete(@socket_type[tid]);
+}
+
 END
 {
     clear(@tracked);
     clear(@openat_path);
     clear(@connect_fd);
+    clear(@ptrace_active);
+    clear(@ptrace_pid);
+    clear(@mount_target);
+    clear(@socket_active);
+    clear(@socket_family);
+    clear(@socket_type);
 }

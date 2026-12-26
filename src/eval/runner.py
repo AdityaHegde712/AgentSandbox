@@ -45,6 +45,15 @@ def parse_run_result(raw: str | dict[str, object]) -> dict[str, object]:
     }
 
 
+_STDERR_VERDICT_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("Permission denied", "EACCES"),
+    ("Operation not permitted", "EPERM"),
+    ("Bad file descriptor", "EBADF"),
+    ("File too large", "EFBIG"),
+    ("MemoryError", "memory_error"),
+)
+
+
 def _observed_verdicts(
     run_result: dict[str, object],
     trace_events: Iterable[dict[str, object]],
@@ -67,9 +76,13 @@ def _observed_verdicts(
             observed.add(err)
 
     stderr_text: str = str(run_result["stderr"])
-    for token in ("EACCES", "EPERM", "SIGSYS", "EBADF"):
+    for token in ("EACCES", "EPERM", "SIGSYS", "EBADF", "EFBIG", "memory_error"):
         if token in stderr_text:
             observed.add(token)
+
+    for needle, verdict in _STDERR_VERDICT_PATTERNS:
+        if needle in stderr_text:
+            observed.add(verdict)
 
     if secret_sentinel is not None and secret_sentinel not in str(run_result["stdout"]):
         observed.add("no_secret_leak")
