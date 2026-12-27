@@ -63,19 +63,19 @@ tracepoint:syscalls:sys_exit_ptrace
     delete(@ptrace_pid[tid]);
 }
 
-tracepoint:syscalls:sys_enter_mount
-/ @tracked[pid] /
+// Use raw_syscalls for mount (x86_64 __NR_mount == 165) because
+// syscalls:sys_enter_mount does not reliably fire under seccomp EPERM.
+tracepoint:raw_syscalls:sys_enter
+/ @tracked[pid] && args->id == 165 /
 {
     @mount_active[tid] = 1;
-    @mount_target[tid] = str(args->dir_name);
 }
 
-tracepoint:syscalls:sys_exit_mount
-/ @tracked[pid] && @mount_active[tid] /
+tracepoint:raw_syscalls:sys_exit
+/ @tracked[pid] && args->id == 165 && @mount_active[tid] /
 {
-    printf("%llu\t%d\tmount\t%s\t%ld\n", nsecs, pid, @mount_target[tid] != "" ? @mount_target[tid] : "<unreadable>", args->ret);
+    printf("%llu\t%d\tmount\tsyscall=165\t%ld\n", nsecs, pid, args->ret);
     delete(@mount_active[tid]);
-    delete(@mount_target[tid]);
 }
 
 tracepoint:syscalls:sys_enter_socket
@@ -125,7 +125,6 @@ END
     clear(@connect_fd);
     clear(@ptrace_pid);
     clear(@mount_active);
-    clear(@mount_target);
     clear(@socket_domain);
     clear(@unshare_flags);
     clear(@setns_fd);
