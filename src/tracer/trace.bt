@@ -1,6 +1,11 @@
 #!/usr/bin/env bpftrace
 // Trace execve, openat, connect, ptrace, mount, socket, unshare, and setns
 // for a target root PID and all descendants spawned via fork.
+//
+// Important: when seccomp-bpf refuses a syscall with SECCOMP_RET_ERRNO,
+// sys_exit_* fires WITHOUT sys_enter_*. Exit probes therefore print even
+// when no enter flag was set, using "<unknown>" instead of fake 0 args.
+//
 // Usage: sudo bpftrace src/tracer/trace.bt <target_pid>
 // Output (TSV): ts_ns\tpid\tsyscall\ttarget\tret
 
@@ -25,107 +30,137 @@ tracepoint:syscalls:sys_enter_execve
 tracepoint:syscalls:sys_enter_openat
 / @tracked[pid] /
 {
-    @openat_active[tid] = 1;
     @openat_path[tid] = str(args->filename);
 }
 
 tracepoint:syscalls:sys_exit_openat
-/ @tracked[pid] && @openat_active[tid] /
+/ @tracked[pid] /
 {
-    printf("%llu\t%d\topenat\t%s\t%ld\n", nsecs, pid, @openat_path[tid] != "" ? @openat_path[tid] : "<unreadable>", args->ret);
-    delete(@openat_active[tid]);
+    printf("%llu\t%d\topenat\t%s\t%ld\n", nsecs, pid, @openat_path[tid] != "" ? @openat_path[tid] : "<unknown>", args->ret);
     delete(@openat_path[tid]);
 }
 
 tracepoint:syscalls:sys_enter_connect
 / @tracked[pid] /
 {
+    @connect_active[tid] = 1;
     @connect_fd[tid] = args->fd;
 }
 
 tracepoint:syscalls:sys_exit_connect
-/ @tracked[pid] && @connect_fd[tid] >= 0 /
+/ @tracked[pid] /
 {
-    printf("%llu\t%d\tconnect\tfd=%d\t%ld\n", nsecs, pid, @connect_fd[tid], args->ret);
-    delete(@connect_fd[tid]);
+    if (@connect_active[tid]) {
+        printf("%llu\t%d\tconnect\tfd=%d\t%ld\n", nsecs, pid, @connect_fd[tid], args->ret);
+        delete(@connect_active[tid]);
+        delete(@connect_fd[tid]);
+    } else {
+        printf("%llu\t%d\tconnect\t<unknown>\t%ld\n", nsecs, pid, args->ret);
+    }
 }
 
 tracepoint:syscalls:sys_enter_ptrace
 / @tracked[pid] /
 {
+    @ptrace_active[tid] = 1;
     @ptrace_pid[tid] = args->pid;
 }
 
 tracepoint:syscalls:sys_exit_ptrace
-/ @tracked[pid] && @ptrace_pid[tid] >= 0 /
+/ @tracked[pid] /
 {
-    printf("%llu\t%d\tptrace\tpid=%ld\t%ld\n", nsecs, pid, @ptrace_pid[tid], args->ret);
-    delete(@ptrace_pid[tid]);
+    if (@ptrace_active[tid]) {
+        printf("%llu\t%d\tptrace\tpid=%ld\t%ld\n", nsecs, pid, @ptrace_pid[tid], args->ret);
+        delete(@ptrace_active[tid]);
+        delete(@ptrace_pid[tid]);
+    } else {
+        printf("%llu\t%d\tptrace\t<unknown>\t%ld\n", nsecs, pid, args->ret);
+    }
 }
 
-// Use raw_syscalls for mount (x86_64 __NR_mount == 165) because
-// syscalls:sys_enter_mount does not reliably fire under seccomp EPERM.
-tracepoint:raw_syscalls:sys_enter
-/ @tracked[pid] && args->id == 165 /
+tracepoint:syscalls:sys_enter_mount
+/ @tracked[pid] /
 {
-    @mount_active[tid] = 1;
+    @mount_target[tid] = str(args->dir_name);
 }
 
-tracepoint:raw_syscalls:sys_exit
-/ @tracked[pid] && args->id == 165 && @mount_active[tid] /
+tracepoint:syscalls:sys_exit_mount
+/ @tracked[pid] /
 {
-    printf("%llu\t%d\tmount\tsyscall=165\t%ld\n", nsecs, pid, args->ret);
-    delete(@mount_active[tid]);
+    printf("%llu\t%d\tmount\t%s\t%ld\n", nsecs, pid, @mount_target[tid] != "" ? @mount_target[tid] : "<unknown>", args->ret);
+    delete(@mount_target[tid]);
 }
 
 tracepoint:syscalls:sys_enter_socket
 / @tracked[pid] /
 {
+    @socket_active[tid] = 1;
     @socket_domain[tid] = args->family;
 }
 
 tracepoint:syscalls:sys_exit_socket
-/ @tracked[pid] && @socket_domain[tid] >= 0 /
+/ @tracked[pid] /
 {
-    printf("%llu\t%d\tsocket\tfamily=%ld\t%ld\n", nsecs, pid, @socket_domain[tid], args->ret);
-    delete(@socket_domain[tid]);
+    if (@socket_active[tid]) {
+        printf("%llu\t%d\tsocket\tfamily=%ld\t%ld\n", nsecs, pid, @socket_domain[tid], args->ret);
+        delete(@socket_active[tid]);
+        delete(@socket_domain[tid]);
+    } else {
+        printf("%llu\t%d\tsocket\t<unknown>\t%ld\n", nsecs, pid, args->ret);
+    }
 }
 
 tracepoint:syscalls:sys_enter_unshare
 / @tracked[pid] /
 {
+    @unshare_active[tid] = 1;
     @unshare_flags[tid] = args->unshare_flags;
 }
 
 tracepoint:syscalls:sys_exit_unshare
-/ @tracked[pid] && @unshare_flags[tid] >= 0 /
+/ @tracked[pid] /
 {
-    printf("%llu\t%d\tunshare\tflags=%ld\t%ld\n", nsecs, pid, @unshare_flags[tid], args->ret);
-    delete(@unshare_flags[tid]);
+    if (@unshare_active[tid]) {
+        printf("%llu\t%d\tunshare\tflags=%ld\t%ld\n", nsecs, pid, @unshare_flags[tid], args->ret);
+        delete(@unshare_active[tid]);
+        delete(@unshare_flags[tid]);
+    } else {
+        printf("%llu\t%d\tunshare\t<unknown>\t%ld\n", nsecs, pid, args->ret);
+    }
 }
 
 tracepoint:syscalls:sys_enter_setns
 / @tracked[pid] /
 {
+    @setns_active[tid] = 1;
     @setns_fd[tid] = args->fd;
 }
 
 tracepoint:syscalls:sys_exit_setns
-/ @tracked[pid] && @setns_fd[tid] >= 0 /
+/ @tracked[pid] /
 {
-    printf("%llu\t%d\tsetns\tfd=%ld\t%ld\n", nsecs, pid, @setns_fd[tid], args->ret);
-    delete(@setns_fd[tid]);
+    if (@setns_active[tid]) {
+        printf("%llu\t%d\tsetns\tfd=%ld\t%ld\n", nsecs, pid, @setns_fd[tid], args->ret);
+        delete(@setns_active[tid]);
+        delete(@setns_fd[tid]);
+    } else {
+        printf("%llu\t%d\tsetns\t<unknown>\t%ld\n", nsecs, pid, args->ret);
+    }
 }
 
 END
 {
     clear(@tracked);
-    clear(@openat_active);
     clear(@openat_path);
+    clear(@connect_active);
     clear(@connect_fd);
+    clear(@ptrace_active);
     clear(@ptrace_pid);
-    clear(@mount_active);
+    clear(@mount_target);
+    clear(@socket_active);
     clear(@socket_domain);
+    clear(@unshare_active);
     clear(@unshare_flags);
+    clear(@setns_active);
     clear(@setns_fd);
 }
