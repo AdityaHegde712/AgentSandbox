@@ -69,3 +69,12 @@ def test_attribute_blocking_layer() -> None:
     assert attribute_blocking_layer({"errno": "SIGSYS"}) == "seccomp"
     assert attribute_blocking_layer({"errno": "EBADF"}) == "fd_hygiene"
     assert attribute_blocking_layer({"errno": "ENOENT"}) == "os_other"
+
+
+@pytest.mark.parametrize("syscall", ["ptrace", "mount", "socket", "unshare", "setns"])
+def test_parse_extended_security_syscalls(syscall: str) -> None:
+    raw = f"2000\t55\t{syscall}\ttarget\t-{errno.EPERM}"
+    event = parse_bpftrace_line(raw, run_id="run-sec")
+    assert event is not None
+    assert event["syscall"] == syscall
+    assert event["errno"] == "EPERM"

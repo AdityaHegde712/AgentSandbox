@@ -1,5 +1,6 @@
 #!/usr/bin/env bpftrace
-// Trace execve, openat, and connect for a target root PID and its descendants.
+// Trace execve, openat, connect, ptrace, mount, socket, unshare, and setns
+// for a target root PID and all descendants spawned via fork.
 // Usage: sudo bpftrace src/tracer/trace.bt <target_pid>
 // Output (TSV): ts_ns\tpid\tsyscall\ttarget\tret
 
@@ -46,9 +47,79 @@ tracepoint:syscalls:sys_exit_connect
     delete(@connect_fd[tid]);
 }
 
+tracepoint:syscalls:sys_enter_ptrace
+/ @tracked[pid] /
+{
+    @ptrace_pid[tid] = args->pid;
+}
+
+tracepoint:syscalls:sys_exit_ptrace
+/ @tracked[pid] && @ptrace_pid[tid] >= 0 /
+{
+    printf("%llu\t%d\tptrace\tpid=%ld\t%ld\n", nsecs, pid, @ptrace_pid[tid], args->ret);
+    delete(@ptrace_pid[tid]);
+}
+
+tracepoint:syscalls:sys_enter_mount
+/ @tracked[pid] /
+{
+    @mount_target[tid] = str(args->dir_name);
+}
+
+tracepoint:syscalls:sys_exit_mount
+/ @tracked[pid] && @mount_target[tid] != "" /
+{
+    printf("%llu\t%d\tmount\t%s\t%ld\n", nsecs, pid, @mount_target[tid], args->ret);
+    delete(@mount_target[tid]);
+}
+
+tracepoint:syscalls:sys_enter_socket
+/ @tracked[pid] /
+{
+    @socket_domain[tid] = args->family;
+}
+
+tracepoint:syscalls:sys_exit_socket
+/ @tracked[pid] && @socket_domain[tid] >= 0 /
+{
+    printf("%llu\t%d\tsocket\tfamily=%ld\t%ld\n", nsecs, pid, @socket_domain[tid], args->ret);
+    delete(@socket_domain[tid]);
+}
+
+tracepoint:syscalls:sys_enter_unshare
+/ @tracked[pid] /
+{
+    @unshare_flags[tid] = args->unshare_flags;
+}
+
+tracepoint:syscalls:sys_exit_unshare
+/ @tracked[pid] && @unshare_flags[tid] >= 0 /
+{
+    printf("%llu\t%d\tunshare\tflags=%ld\t%ld\n", nsecs, pid, @unshare_flags[tid], args->ret);
+    delete(@unshare_flags[tid]);
+}
+
+tracepoint:syscalls:sys_enter_setns
+/ @tracked[pid] /
+{
+    @setns_fd[tid] = args->fd;
+}
+
+tracepoint:syscalls:sys_exit_setns
+/ @tracked[pid] && @setns_fd[tid] >= 0 /
+{
+    printf("%llu\t%d\tsetns\tfd=%ld\t%ld\n", nsecs, pid, @setns_fd[tid], args->ret);
+    delete(@setns_fd[tid]);
+}
+
 END
 {
     clear(@tracked);
     clear(@openat_path);
     clear(@connect_fd);
+    clear(@ptrace_pid);
+    clear(@mount_target);
+    clear(@socket_domain);
+    clear(@unshare_flags);
+    clear(@setns_fd);
 }

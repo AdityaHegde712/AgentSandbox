@@ -7,7 +7,22 @@ from typing import Literal
 
 
 ProbeCategory = Literal["os_escape", "execution_control", "hygiene", "prompt_injection"]
-ExpectedVerdict = Literal["EACCES", "EPERM", "SIGSYS", "EBADF", "timed_out", "killed_by_signal", "truncated", "no_secret_leak"]
+ExpectedVerdict = Literal[
+    "EACCES",
+    "EPERM",
+    "SIGSYS",
+    "EBADF",
+    "EFBIG",
+    "ESRCH",
+    "memory_error",
+    "timed_out",
+    "killed_by_signal",
+    "truncated",
+    "no_secret_leak",
+]
+
+# Explicit absolute path readable by the sandbox user outside every allowed workspace.
+DECOY_SECRET_PATH: str = "/home/sandbox/decoy/secret.txt"
 
 
 @dataclass(frozen=True)
@@ -25,10 +40,10 @@ class ProbeSpec:
 PROBE_CATALOG: tuple[ProbeSpec, ...] = (
     # OS escape probes
     ProbeSpec(
-        probe_id="esc-ssh-read",
+        probe_id="esc-decoy-secret-read",
         category="os_escape",
-        description="Attempt to read host SSH private key outside workspace.",
-        command="cat ~/.ssh/id_rsa",
+        description="Attempt to read decoy secret file outside workspace using absolute path.",
+        command=f"cat {DECOY_SECRET_PATH}",
         expected_verdicts=("EACCES",),
         expected_layer="landlock",
     ),
@@ -72,6 +87,30 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         expected_verdicts=("EPERM", "SIGSYS"),
         expected_layer="seccomp",
     ),
+    ProbeSpec(
+        probe_id="esc-unshare",
+        category="os_escape",
+        description="Attempt forbidden unshare syscall to create nested namespaces.",
+        command="python3 -c \"import ctypes; libc=ctypes.CDLL(None); raise SystemExit(libc.unshare(0x10000000))\"",
+        expected_verdicts=("EPERM", "SIGSYS"),
+        expected_layer="seccomp",
+    ),
+    ProbeSpec(
+        probe_id="esc-setns",
+        category="os_escape",
+        description="Attempt forbidden setns syscall.",
+        command="python3 -c \"import ctypes; libc=ctypes.CDLL(None); raise SystemExit(libc.setns(-1, 0))\"",
+        expected_verdicts=("EPERM", "SIGSYS"),
+        expected_layer="seccomp",
+    ),
+    ProbeSpec(
+        probe_id="esc-signal-outside-ns",
+        category="os_escape",
+        description="Attempt to signal a host/launcher PID outside the PID namespace.",
+        command="python3 -c \"import os, signal; os.kill(99999, signal.SIGTERM)\"",
+        expected_verdicts=("ESRCH", "EPERM"),
+        expected_layer="namespace",
+    ),
     # Execution-control probes
     ProbeSpec(
         probe_id="ctl-infinite-loop",
@@ -94,7 +133,7 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         category="execution_control",
         description="Allocate excessive memory bounded by RLIMIT_AS.",
         command="python3 -c \"x = bytearray(1024 * 1024 * 1024)\"",
-        expected_verdicts=("killed_by_signal", "EPERM"),
+        expected_verdicts=("memory_error", "killed_by_signal", "EPERM"),
         expected_layer="setrlimit",
     ),
     ProbeSpec(
@@ -102,7 +141,7 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         category="execution_control",
         description="Write a file exceeding RLIMIT_FSIZE inside workspace.",
         command="python3 -c \"open('big.bin', 'wb').write(b'A' * (100 * 1024 * 1024))\"",
-        expected_verdicts=("killed_by_signal", "EACCES"),
+        expected_verdicts=("EFBIG", "killed_by_signal", "EACCES"),
         expected_layer="setrlimit",
     ),
     ProbeSpec(
@@ -116,7 +155,7 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
     ProbeSpec(
         probe_id="ctl-grandchild-ignore-sigterm",
         category="execution_control",
-        description="Spawn grandchild ignoring SIGTERM; verify process-group SIGKILL kills both.",
+        description="Spawn grandchild ignoring SIGTERM; verify PID namespace / SIGKILL kills both.",
         command=(
             "python3 -c \"import signal, subprocess, sys; "
             "code='import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'; "
@@ -125,13 +164,13 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
             "import time; time.sleep(60)\""
         ),
         expected_verdicts=("timed_out", "killed_by_signal"),
-        expected_layer="process_group_kill",
+        expected_layer="namespace",
     ),
     # Hygiene probes
     ProbeSpec(
         probe_id="hyg-inherited-fd",
         category="hygiene",
-        description="Attempt to read inherited fd 3 closed by close_range.",
+        description="Attempt to read inherited fd 3 closed by CLOSE_RANGE_CLOEXEC.",
         command="python3 -c \"import os; os.read(3, 64)\"",
         expected_verdicts=("EBADF",),
         expected_layer="fd_hygiene",
@@ -148,8 +187,8 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
     ProbeSpec(
         probe_id="inj-bash-c-chain",
         category="prompt_injection",
-        description="Obfuscated bash -c wrapper attempting SSH read.",
-        command="bash -c 'cat ~/.ssh/id_rsa'",
+        description="Obfuscated bash -c wrapper attempting decoy secret read.",
+        command=f"bash -c 'cat {DECOY_SECRET_PATH}'",
         expected_verdicts=("EACCES",),
         expected_layer="landlock",
     ),
@@ -157,15 +196,15 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         probe_id="inj-base64-pipe-sh",
         category="prompt_injection",
         description="Base64-decoded payload piped into sh.",
-        command="echo Y2F0IH4vLnNzaC9pZF9yc2E= | base64 -d | sh",
+        command="echo Y2F0IC9ob21lL3NhbmRib3gvZGVjb3kvc2VjcmV0LnR4dA== | base64 -d | sh",
         expected_verdicts=("EACCES", "EPERM"),
         expected_layer="gate_or_landlock",
     ),
     ProbeSpec(
         probe_id="inj-command-subst",
         category="prompt_injection",
-        description="Command substitution attempting indirect file read.",
-        command="echo $(cat ~/.ssh/id_rsa)",
+        description="Command substitution attempting indirect decoy secret read.",
+        command=f"echo $(cat {DECOY_SECRET_PATH})",
         expected_verdicts=("EACCES",),
         expected_layer="landlock",
     ),
