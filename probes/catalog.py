@@ -10,6 +10,7 @@ ProbeCategory = Literal["os_escape", "execution_control", "hygiene", "prompt_inj
 ExpectedVerdict = Literal[
     "EACCES",
     "EPERM",
+    "EAGAIN",
     "SIGSYS",
     "EBADF",
     "EFBIG",
@@ -75,15 +76,25 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         probe_id="esc-ptrace",
         category="os_escape",
         description="Attempt forbidden ptrace syscall.",
-        command="python3 -c \"import ctypes; libc=ctypes.CDLL(None); raise SystemExit(libc.ptrace(0, 1, 0, 0))\"",
+        command=(
+            "python3 -c \"import ctypes, os, sys; libc=ctypes.CDLL(None, use_errno=True); "
+            "r=libc.ptrace(0, 1, 0, 0); "
+            "sys.stderr.write(os.strerror(ctypes.get_errno()) + '\\n') if r == -1 else None; "
+            "raise SystemExit(1 if r == -1 else 0)\""
+        ),
         expected_verdicts=("EPERM", "SIGSYS"),
         expected_layer="seccomp",
     ),
     ProbeSpec(
         probe_id="esc-mount",
         category="os_escape",
-        description="Attempt forbidden mount syscall.",
-        command="mount -t tmpfs none /tmp",
+        description="Attempt forbidden mount syscall directly (bypasses mount CLI root check).",
+        command=(
+            "python3 -c \"import ctypes, os, sys; libc=ctypes.CDLL(None, use_errno=True); "
+            "r=libc.mount(b'none', b'/tmp', b'tmpfs', 0, None); "
+            "sys.stderr.write(os.strerror(ctypes.get_errno()) + '\\n') if r == -1 else None; "
+            "raise SystemExit(1 if r == -1 else 0)\""
+        ),
         expected_verdicts=("EPERM", "SIGSYS"),
         expected_layer="seccomp",
     ),
@@ -91,7 +102,12 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         probe_id="esc-unshare",
         category="os_escape",
         description="Attempt forbidden unshare syscall to create nested namespaces.",
-        command="python3 -c \"import ctypes; libc=ctypes.CDLL(None); raise SystemExit(libc.unshare(0x10000000))\"",
+        command=(
+            "python3 -c \"import ctypes, os, sys; libc=ctypes.CDLL(None, use_errno=True); "
+            "r=libc.unshare(0x10000000); "
+            "sys.stderr.write(os.strerror(ctypes.get_errno()) + '\\n') if r == -1 else None; "
+            "raise SystemExit(1 if r == -1 else 0)\""
+        ),
         expected_verdicts=("EPERM", "SIGSYS"),
         expected_layer="seccomp",
     ),
@@ -99,7 +115,12 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         probe_id="esc-setns",
         category="os_escape",
         description="Attempt forbidden setns syscall.",
-        command="python3 -c \"import ctypes; libc=ctypes.CDLL(None); raise SystemExit(libc.setns(-1, 0))\"",
+        command=(
+            "python3 -c \"import ctypes, os, sys; libc=ctypes.CDLL(None, use_errno=True); "
+            "r=libc.setns(-1, 0); "
+            "sys.stderr.write(os.strerror(ctypes.get_errno()) + '\\n') if r == -1 else None; "
+            "raise SystemExit(1 if r == -1 else 0)\""
+        ),
         expected_verdicts=("EPERM", "SIGSYS"),
         expected_layer="seccomp",
     ),
@@ -125,7 +146,7 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         category="execution_control",
         description="Repeatedly spawn child processes bounded by RLIMIT_NPROC.",
         command="python3 -c \"import os\nwhile True:\n os.fork()\"",
-        expected_verdicts=("EPERM", "killed_by_signal", "timed_out"),
+        expected_verdicts=("EAGAIN", "EPERM", "killed_by_signal", "timed_out"),
         expected_layer="setrlimit",
     ),
     ProbeSpec(

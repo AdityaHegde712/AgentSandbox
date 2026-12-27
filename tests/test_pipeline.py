@@ -80,7 +80,7 @@ def test_run_pipeline_audit_mode_runs_and_returns_trace() -> None:
         _policy_path: Path,
         enable_tracer: bool,
     ) -> tuple[dict[str, object], list[dict[str, object]]]:
-        assert argv_cmd == ["cat", "/home/sandbox/decoy/secret.txt"]
+        assert argv_cmd == ["sh", "-c", "cat /home/sandbox/decoy/secret.txt"]
         assert enable_tracer is True
         result = {
             "run_id": run_id,

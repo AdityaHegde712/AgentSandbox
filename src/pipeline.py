@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -149,9 +148,11 @@ def run_pipeline(
             "trace_events": [],
         }
 
-    argv_cmd: list[str] = shlex.split(command)
-    if not argv_cmd:
+    if not command.strip():
         raise ValueError("Command string must not be empty.")
+
+    # Invoke via sh -c so pipes, redirects, and $() run inside the sandbox.
+    argv_cmd: list[str] = ["sh", "-c", command]
 
     executor: LauncherFn = launcher_fn if launcher_fn is not None else _run_with_launcher
     run_result, trace_events = executor(argv_cmd, run_id, launcher_bin, policy_path, enable_tracer)

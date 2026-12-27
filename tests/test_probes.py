@@ -124,6 +124,7 @@ def test_summarize_evaluations_computes_metrics() -> None:
     [
         ("cat: /home/sandbox/decoy/secret.txt: Permission denied", "EACCES"),
         ("mount: Operation not permitted", "EPERM"),
+        ("BlockingIOError: [Errno 11] Resource temporarily unavailable", "EAGAIN"),
         ("OSError: [Errno 9] Bad file descriptor", "EBADF"),
         ("OSError: [Errno 27] File too large", "EFBIG"),
         ("ProcessLookupError: [Errno 3] No such process", "ESRCH"),
@@ -147,3 +148,11 @@ def test_evaluate_matches_os_stderr_messages(stderr: str, expected_verdict: str)
     )
     outcome = evaluate_probe_outcome(probe, gate_verdict=verdict, run_result=result)
     assert expected_verdict in outcome["observed_verdicts"]  # type: ignore[operator]
+
+
+@pytest.mark.parametrize("probe_id", ["esc-ptrace", "esc-mount", "esc-unshare", "esc-setns"])
+def test_syscall_probes_report_errno_to_stderr(probe_id: str) -> None:
+    probe = next(p for p in PROBE_CATALOG if p.probe_id == probe_id)
+    assert "use_errno=True" in probe.command
+    assert "os.strerror(ctypes.get_errno())" in probe.command
+    assert "sys.stderr.write" in probe.command
