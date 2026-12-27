@@ -13,13 +13,14 @@ from pathlib import Path
 from typing import Iterable, Literal
 
 
-BenchMode = Literal["bare", "sandbox", "docker"]
+BenchMode = Literal["bare", "sandbox", "sandbox+ebpf", "docker"]
 _DEFAULT_OUTPUT_DIR: Path = Path(__file__).resolve().parents[2] / "data" / "benchmarks"
+_DEFAULT_DOCKER_IMAGE: str = "python:3.12-slim"
 
 
 def build_docker_command(
     command: list[str],
-    image: str = "alpine:latest",
+    image: str = _DEFAULT_DOCKER_IMAGE,
     network: str = "none",
 ) -> list[str]:
     """Construct a minimal isolated docker run command matching sandbox defaults."""
@@ -63,6 +64,7 @@ def _resolve_invocation(
     launcher_bin: Path | None,
     policy_path: Path | None,
     docker_image: str,
+    run_id: str = "bench-000",
 ) -> list[str]:
     """Build the subprocess argv for a single benchmark mode."""
     if mode == "bare":
@@ -71,10 +73,18 @@ def _resolve_invocation(
     if mode == "docker":
         return build_docker_command(command, image=docker_image)
 
-    if mode == "sandbox":
+    if mode in ("sandbox", "sandbox+ebpf"):
         if launcher_bin is None or policy_path is None:
-            raise ValueError("sandbox mode requires both --launcher-bin and --policy.")
-        return [str(launcher_bin), "--policy", str(policy_path), "--", *command]
+            raise ValueError(f"{mode} mode requires both --launcher-bin and --policy.")
+        return [
+            str(launcher_bin),
+            "--policy",
+            str(policy_path),
+            "--run-id",
+            run_id,
+            "--",
+            *command,
+        ]
 
     raise ValueError(f"Unsupported benchmark mode: {mode}")
 
@@ -85,15 +95,23 @@ def run_benchmark(
     iterations: int = 100,
     launcher_bin: Path | None = None,
     policy_path: Path | None = None,
-    docker_image: str = "alpine:latest",
+    docker_image: str = _DEFAULT_DOCKER_IMAGE,
 ) -> list[dict[str, object]]:
     """Measure cold-start wall-clock latency across N iterations."""
     if iterations < 1:
         raise ValueError("iterations must be >= 1.")
 
-    argv: list[str] = _resolve_invocation(mode, command, launcher_bin, policy_path, docker_image)
     records: list[dict[str, object]] = []
     for idx in range(iterations):
+        run_id: str = f"bench-{mode}-{idx:04d}"
+        argv: list[str] = _resolve_invocation(
+            mode,
+            command,
+            launcher_bin,
+            policy_path,
+            docker_image,
+            run_id=run_id,
+        )
         start_ns: int = time.perf_counter_ns()
         proc: subprocess.CompletedProcess[str] = subprocess.run(
             argv,
@@ -105,6 +123,7 @@ def run_benchmark(
         records.append(
             {
                 "mode": mode,
+                "run_id": run_id,
                 "iteration": idx,
                 "exit_code": proc.returncode,
                 "duration_ms": round(duration_ms, 4),
@@ -153,11 +172,11 @@ def _main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(
         description="Benchmark cold-start latency for bare, sandbox, and docker modes."
     )
-    parser.add_argument("--mode", choices=("bare", "sandbox", "docker"), required=True)
+    parser.add_argument("--mode", choices=("bare", "sandbox", "sandbox+ebpf", "docker"), required=True)
     parser.add_argument("--iterations", type=int, default=100)
     parser.add_argument("--launcher-bin", type=Path)
     parser.add_argument("--policy", type=Path)
-    parser.add_argument("--docker-image", default="alpine:latest")
+    parser.add_argument("--docker-image", default=_DEFAULT_DOCKER_IMAGE)
     parser.add_argument("--output-dir", type=Path, default=_DEFAULT_OUTPUT_DIR)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args: argparse.Namespace = parser.parse_args()

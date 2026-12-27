@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import Iterable, TextIO
 
 
-_KNOWN_SYSCALLS: frozenset[str] = frozenset({"execve", "openat", "connect"})
+_KNOWN_SYSCALLS: frozenset[str] = frozenset(
+    {"execve", "openat", "connect", "ptrace", "mount", "socket", "unshare", "setns"}
+)
 _HEADER_PREFIXES: tuple[str, ...] = ("Attaching ", "BEGIN", "END")
 
 

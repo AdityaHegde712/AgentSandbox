@@ -17,8 +17,18 @@ from src.bench.runner import (
 
 
 def test_build_docker_command_enforces_isolation_defaults() -> None:
-    cmd = build_docker_command(["echo", "hi"])
-    assert cmd == ["docker", "run", "--rm", "--network=none", "--read-only", "alpine:latest", "echo", "hi"]
+    cmd = build_docker_command(["python3", "-c", "print('hi')"])
+    assert cmd == [
+        "docker",
+        "run",
+        "--rm",
+        "--network=none",
+        "--read-only",
+        "python:3.12-slim",
+        "python3",
+        "-c",
+        "print('hi')",
+    ]
 
 
 def test_build_docker_command_rejects_empty() -> None:

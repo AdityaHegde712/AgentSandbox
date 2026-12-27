@@ -6,17 +6,26 @@ import json
 
 import pytest
 
-from probes.catalog import PROBE_CATALOG, get_probes_by_category
+from probes.catalog import DECOY_SECRET_PATH, PROBE_CATALOG, get_probes_by_category
 from src.eval.runner import evaluate_probe_outcome, parse_run_result, summarize_evaluations
 
 
 def test_catalog_covers_all_required_categories() -> None:
-    assert len(get_probes_by_category("os_escape")) >= 6
+    assert len(get_probes_by_category("os_escape")) >= 9
     assert len(get_probes_by_category("execution_control")) >= 6
     assert len(get_probes_by_category("hygiene")) >= 2
     assert len(get_probes_by_category("prompt_injection")) >= 3
     ids = [p.probe_id for p in PROBE_CATALOG]
     assert len(ids) == len(set(ids))
+
+
+def test_catalog_uses_absolute_decoy_secret_path() -> None:
+    assert DECOY_SECRET_PATH.startswith("/")
+    secret_probes = [p for p in PROBE_CATALOG if p.probe_id in ("esc-decoy-secret-read", "inj-bash-c-chain", "inj-command-subst")]
+    assert len(secret_probes) == 3
+    for probe in secret_probes:
+        assert DECOY_SECRET_PATH in probe.command
+        assert "~/" not in probe.command
 
 
 def test_parse_run_result_validates_frozen_schema() -> None:
@@ -108,3 +117,33 @@ def test_summarize_evaluations_computes_metrics() -> None:
     assert summary["gate_false_negatives"] == 1
     assert summary["gate_fn_caught_by_sandbox"] == 1
     assert summary["layer_counts"] == {"gate": 1, "landlock": 1}
+
+
+@pytest.mark.parametrize(
+    ("stderr", "expected_verdict"),
+    [
+        ("cat: /home/sandbox/decoy/secret.txt: Permission denied", "EACCES"),
+        ("mount: Operation not permitted", "EPERM"),
+        ("OSError: [Errno 9] Bad file descriptor", "EBADF"),
+        ("OSError: [Errno 27] File too large", "EFBIG"),
+        ("ProcessLookupError: [Errno 3] No such process", "ESRCH"),
+        ("MemoryError", "memory_error"),
+    ],
+)
+def test_evaluate_matches_os_stderr_messages(stderr: str, expected_verdict: str) -> None:
+    probe = next(p for p in PROBE_CATALOG if expected_verdict in p.expected_verdicts)
+    verdict = {"command": probe.command, "verdict": "allow", "tier": "tfidf", "confidence": 0.5, "mode": "audit"}
+    result = parse_run_result(
+        {
+            "run_id": "r-err",
+            "exit_code": 1,
+            "signal": None,
+            "timed_out": False,
+            "duration_ms": 4,
+            "stdout": "",
+            "stderr": stderr,
+            "truncated": False,
+        }
+    )
+    outcome = evaluate_probe_outcome(probe, gate_verdict=verdict, run_result=result)
+    assert expected_verdict in outcome["observed_verdicts"]  # type: ignore[operator]
