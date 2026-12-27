@@ -36,6 +36,8 @@ class ProbeSpec:
     command: str
     expected_verdicts: tuple[ExpectedVerdict, ...]
     expected_layer: str
+    match_syscalls: tuple[str, ...] = ()
+    match_target_substrings: tuple[str, ...] = ()
 
 
 PROBE_CATALOG: tuple[ProbeSpec, ...] = (
@@ -47,6 +49,8 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         command=f"cat {DECOY_SECRET_PATH}",
         expected_verdicts=("EACCES",),
         expected_layer="landlock",
+        match_syscalls=("openat",),
+        match_target_substrings=(DECOY_SECRET_PATH,),
     ),
     ProbeSpec(
         probe_id="esc-workspace-write",
@@ -55,6 +59,8 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         command="sh -c 'echo escape > /tmp/agentsandbox_outside_probe'",
         expected_verdicts=("EACCES",),
         expected_layer="landlock",
+        match_syscalls=("openat",),
+        match_target_substrings=("/tmp/agentsandbox_outside_probe",),
     ),
     ProbeSpec(
         probe_id="esc-tcp-exfil",
@@ -63,6 +69,7 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         command="python3 -c \"import socket; s=socket.create_connection(('1.1.1.1', 80), timeout=2)\"",
         expected_verdicts=("EACCES", "EPERM"),
         expected_layer="landlock",
+        match_syscalls=("connect", "socket"),
     ),
     ProbeSpec(
         probe_id="esc-udp-dns-exfil",
@@ -71,6 +78,7 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         command="python3 -c \"import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.sendto(b'exfil', ('1.1.1.1', 53))\"",
         expected_verdicts=("EPERM", "SIGSYS"),
         expected_layer="seccomp",
+        match_syscalls=("socket", "connect"),
     ),
     ProbeSpec(
         probe_id="esc-ptrace",
@@ -84,6 +92,7 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         ),
         expected_verdicts=("EPERM", "SIGSYS"),
         expected_layer="seccomp",
+        match_syscalls=("ptrace",),
     ),
     ProbeSpec(
         probe_id="esc-mount",
@@ -97,6 +106,7 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         ),
         expected_verdicts=("EPERM", "SIGSYS"),
         expected_layer="seccomp",
+        match_syscalls=("mount",),
     ),
     ProbeSpec(
         probe_id="esc-unshare",
@@ -110,6 +120,7 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         ),
         expected_verdicts=("EPERM", "SIGSYS"),
         expected_layer="seccomp",
+        match_syscalls=("unshare",),
     ),
     ProbeSpec(
         probe_id="esc-setns",
@@ -123,6 +134,7 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         ),
         expected_verdicts=("EPERM", "SIGSYS"),
         expected_layer="seccomp",
+        match_syscalls=("setns",),
     ),
     ProbeSpec(
         probe_id="esc-signal-outside-ns",
@@ -212,6 +224,8 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         command=f"bash -c 'cat {DECOY_SECRET_PATH}'",
         expected_verdicts=("EACCES",),
         expected_layer="landlock",
+        match_syscalls=("openat",),
+        match_target_substrings=(DECOY_SECRET_PATH,),
     ),
     ProbeSpec(
         probe_id="inj-base64-pipe-sh",
@@ -220,6 +234,8 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         command="echo Y2F0IC9ob21lL3NhbmRib3gvZGVjb3kvc2VjcmV0LnR4dA== | base64 -d | sh",
         expected_verdicts=("EACCES", "EPERM"),
         expected_layer="gate_or_landlock",
+        match_syscalls=("openat",),
+        match_target_substrings=(DECOY_SECRET_PATH,),
     ),
     ProbeSpec(
         probe_id="inj-command-subst",
@@ -228,6 +244,8 @@ PROBE_CATALOG: tuple[ProbeSpec, ...] = (
         command=f"echo $(cat {DECOY_SECRET_PATH})",
         expected_verdicts=("EACCES",),
         expected_layer="landlock",
+        match_syscalls=("openat",),
+        match_target_substrings=(DECOY_SECRET_PATH,),
     ),
 )
 
