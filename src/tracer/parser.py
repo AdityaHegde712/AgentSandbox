@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import errno as _errno
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Iterable, TextIO
@@ -13,7 +14,8 @@ from typing import Iterable, TextIO
 _KNOWN_SYSCALLS: frozenset[str] = frozenset(
     {"execve", "openat", "connect", "ptrace", "mount", "socket", "unshare", "setns"}
 )
-_HEADER_PREFIXES: tuple[str, ...] = ("Attaching ", "BEGIN", "END")
+_HEADER_PREFIXES: tuple[str, ...] = ("Attaching ", "BEGIN", "END", "READY")
+_LOST_EVENTS_RE: re.Pattern[str] = re.compile(r"^Lost\s+(\d+)\s+events?", re.IGNORECASE)
 
 
 def errno_name(ret: int) -> str | None:
@@ -26,7 +28,7 @@ def errno_name(ret: int) -> str | None:
 
 
 def attribute_blocking_layer(event: dict[str, object]) -> str | None:
-    """Infer the likely sandbox layer that blocked a traced syscall event."""
+    """Infer the sandbox layer that refused a syscall, or None for harmless errors."""
     err: object = event.get("errno")
     if err is None:
         return None
@@ -43,13 +45,25 @@ def attribute_blocking_layer(event: dict[str, object]) -> str | None:
     if err == "EBADF":
         return "fd_hygiene"
 
-    return "os_other"
+    if err == "ESRCH":
+        return "namespace"
+
+    # Ignore non-security errors such as ENOENT from normal runtime lookups.
+    return None
+
+
+def parse_lost_events_line(line: str) -> int | None:
+    """Return the dropped event count if line is a bpftrace 'Lost N events' notice."""
+    match: re.Match[str] | None = _LOST_EVENTS_RE.match(line.strip())
+    if match is None:
+        return None
+    return int(match.group(1))
 
 
 def parse_bpftrace_line(line: str, run_id: str) -> dict[str, object] | None:
     """Parse one TSV line from trace.bt into a Trace Event dict.
 
-    Returns None for blank lines and bpftrace lifecycle banners.
+    Returns None for blank lines, lifecycle banners, and 'Lost N events' notices.
     Raises ValueError on malformed event lines.
     """
     cleaned: str = line.strip()
@@ -57,6 +71,9 @@ def parse_bpftrace_line(line: str, run_id: str) -> dict[str, object] | None:
         return None
 
     if cleaned.startswith(_HEADER_PREFIXES):
+        return None
+
+    if parse_lost_events_line(cleaned) is not None:
         return None
 
     parts: list[str] = cleaned.split("\t")
@@ -79,14 +96,20 @@ def parse_bpftrace_line(line: str, run_id: str) -> dict[str, object] | None:
     }
 
 
-def parse_bpftrace_stream(
+def parse_bpftrace_stream_with_stats(
     lines: Iterable[str],
     run_id: str,
     allowed_pids: set[int] | None = None,
-) -> list[dict[str, object]]:
-    """Parse a stream of bpftrace lines into Trace Event dictionaries."""
+) -> dict[str, object]:
+    """Parse bpftrace lines into events plus lost-event metadata."""
     events: list[dict[str, object]] = []
+    lost_events: int = 0
     for line in lines:
+        dropped: int | None = parse_lost_events_line(line)
+        if dropped is not None:
+            lost_events += dropped
+            continue
+
         event: dict[str, object] | None = parse_bpftrace_line(line, run_id=run_id)
         if event is None:
             continue
@@ -95,7 +118,21 @@ def parse_bpftrace_stream(
             continue
 
         events.append(event)
-    return events
+
+    return {
+        "events": events,
+        "lost_events": lost_events,
+        "trace_incomplete": lost_events > 0,
+    }
+
+
+def parse_bpftrace_stream(
+    lines: Iterable[str],
+    run_id: str,
+    allowed_pids: set[int] | None = None,
+) -> list[dict[str, object]]:
+    """Parse a stream of bpftrace lines into Trace Event dictionaries."""
+    return parse_bpftrace_stream_with_stats(lines, run_id=run_id, allowed_pids=allowed_pids)["events"]  # type: ignore[return-value]
 
 
 def write_events_jsonl(events: Iterable[dict[str, object]], stream: TextIO) -> None:

@@ -6,16 +6,18 @@ import argparse
 import json
 import os
 import subprocess
-import time
+import threading
 from pathlib import Path
 from typing import Callable
 
 from src.eval.runner import parse_run_result
 from src.gate.adapter import GateMode, MaliceGate
-from src.tracer.parser import parse_bpftrace_stream
+from src.tracer.parser import parse_bpftrace_stream_with_stats
 
 
 _DEFAULT_BPFTRACE_SCRIPT: Path = Path(__file__).resolve().parent / "tracer" / "trace.bt"
+_TRACER_READY_TIMEOUT_S: float = 10.0
+_TRACER_PERF_RB_PAGES: str = "256"
 LauncherFn = Callable[[list[str], str, Path, Path, bool], tuple[dict[str, object], list[dict[str, object]]]]
 
 
@@ -93,35 +95,58 @@ def _run_with_launcher(
     os.close(go_r)
 
     tracer_proc: subprocess.Popen[str] | None = None
+    trace_lines: list[str] = []
+    ready_event: threading.Event = threading.Event()
+    reader_thread: threading.Thread | None = None
+
+    def _drain_tracer(proc: subprocess.Popen[str]) -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            trace_lines.append(line)
+            if line.strip() == "READY":
+                ready_event.set()
+
     try:
         target_pid: int = _read_pid_from_fd(pid_r)
+        tracer_env: dict[str, str] = dict(os.environ)
+        tracer_env.setdefault("BPFTRACE_PERF_RB_PAGES", _TRACER_PERF_RB_PAGES)
         tracer_proc = subprocess.Popen(
             ["sudo", "bpftrace", str(bpftrace_script), str(target_pid)],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env=tracer_env,
         )
-        time.sleep(0.25)
+        reader_thread = threading.Thread(target=_drain_tracer, args=(tracer_proc,), daemon=True)
+        reader_thread.start()
+
+        # Wait for bpftrace BEGIN readiness before releasing the child.
+        if not ready_event.wait(timeout=_TRACER_READY_TIMEOUT_S):
+            tracer_proc.terminate()
+            launcher_proc.terminate()
+            raise RuntimeError(f"bpftrace did not report READY within {_TRACER_READY_TIMEOUT_S}s.")
+
         os.write(go_w, b"\x01")
     finally:
         os.close(pid_r)
         os.close(go_w)
 
     stdout, stderr = launcher_proc.communicate()
-    trace_lines: list[str] = []
     if tracer_proc is not None:
         tracer_proc.terminate()
         try:
-            tracer_out, _tracer_err = tracer_proc.communicate(timeout=3)
+            tracer_proc.wait(timeout=3)
         except subprocess.TimeoutExpired:
             tracer_proc.kill()
-            tracer_out, _tracer_err = tracer_proc.communicate()
-        trace_lines = tracer_out.splitlines()
+            tracer_proc.wait()
+    if reader_thread is not None:
+        reader_thread.join(timeout=2)
 
     if launcher_proc.returncode != 0:
         raise RuntimeError(f"Launcher failed (exit {launcher_proc.returncode}): {stderr.strip()}")
 
-    events: list[dict[str, object]] = parse_bpftrace_stream(trace_lines, run_id=run_id)
+    parsed_trace: dict[str, object] = parse_bpftrace_stream_with_stats(trace_lines, run_id=run_id)
+    events: list[dict[str, object]] = parsed_trace["events"]  # type: ignore[assignment]
     return parse_run_result(stdout), events
 
 
