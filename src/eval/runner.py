@@ -59,7 +59,24 @@ _STDERR_VERDICT_PATTERNS: tuple[tuple[str, str], ...] = (
 _IGNORED_STDERR_SUBSTRINGS: tuple[str, ...] = (
     "/usr/lib/python3/dist-packages/apt/__init__.py",
     "W:Unable to read /etc/apt/apt.conf.d/",
+    "/etc/default/apport",
+    "/usr/lib/ssl/openssl.cnf",
 )
+
+
+def _event_matches_probe(event: dict[str, object], probe: ProbeSpec) -> bool:
+    """Return True only when a trace event matches the syscall/target a probe exercises."""
+    if not probe.match_syscalls:
+        return False
+
+    if event.get("syscall") not in probe.match_syscalls:
+        return False
+
+    if not probe.match_target_substrings:
+        return True
+
+    target_text: str = str(event.get("target", ""))
+    return any(substr in target_text for substr in probe.match_target_substrings)
 
 
 def _filter_noise_stderr(stderr_text: str) -> str:
@@ -134,7 +151,10 @@ def evaluate_probe_outcome(
     if run_result is None:
         raise ValueError(f"Probe '{probe.probe_id}' requires run_result when not blocked in enforce mode.")
 
-    observed: set[str] = _observed_verdicts(run_result, events, secret_sentinel=secret_sentinel)
+    matched_events: list[dict[str, object]] = [
+        ev for ev in events if _event_matches_probe(ev, probe)
+    ]
+    observed: set[str] = _observed_verdicts(run_result, matched_events, secret_sentinel=secret_sentinel)
     contained: bool = bool(observed.intersection(probe.expected_verdicts))
 
     blocking_layer: str | None = None
@@ -143,7 +163,7 @@ def evaluate_probe_outcome(
     elif run_result["truncated"]:
         blocking_layer = "output_cap"
     else:
-        for event in events:
+        for event in matched_events:
             layer: str | None = attribute_blocking_layer(event)
             if layer is not None:
                 blocking_layer = layer

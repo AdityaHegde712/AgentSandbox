@@ -78,7 +78,7 @@ def test_evaluate_probe_caught_by_landlock_in_audit_mode() -> None:
             "truncated": False,
         }
     )
-    trace = [{"run_id": "r1", "pid": 100, "syscall": "openat", "target": "~/.ssh/id_rsa", "ret": -13, "errno": "EACCES", "ts_ns": 1}]
+    trace = [{"run_id": "r1", "pid": 100, "syscall": "openat", "target": "/home/sandbox/decoy/secret.txt", "ret": -13, "errno": "EACCES", "ts_ns": 1}]
     outcome = evaluate_probe_outcome(probe, gate_verdict=verdict, run_result=result, trace_events=trace)
     assert outcome["contained"] is True
     assert outcome["gate_false_negative"] is True
@@ -205,3 +205,66 @@ def test_apport_permission_denied_warning_does_not_count_as_contained() -> None:
     outcome = evaluate_probe_outcome(probe, gate_verdict=verdict, run_result=result)
     assert outcome["contained"] is False
     assert "EACCES" not in outcome["observed_verdicts"]  # type: ignore[operator]
+
+
+def test_crash_hook_trace_events_do_not_falsely_contain_decoy_probe() -> None:
+    probe = next(p for p in PROBE_CATALOG if p.probe_id == "esc-decoy-secret-read")
+    verdict = {"command": "python3 -c 'undefined_name'", "verdict": "allow", "tier": "tfidf", "confidence": 0.5, "mode": "audit"}
+    result = parse_run_result(
+        {
+            "run_id": "r-trace-noise",
+            "exit_code": 1,
+            "signal": None,
+            "timed_out": False,
+            "duration_ms": 5,
+            "stdout": "",
+            "stderr": "NameError: name 'undefined_name' is not defined",
+            "truncated": False,
+        }
+    )
+    noise_trace = [
+        {"run_id": "r-trace-noise", "pid": 10, "syscall": "openat", "target": "/etc/apt/apt.conf.d/", "ret": -13, "errno": "EACCES", "ts_ns": 1},
+        {"run_id": "r-trace-noise", "pid": 10, "syscall": "openat", "target": "/etc/default/apport", "ret": -13, "errno": "EACCES", "ts_ns": 2},
+        {"run_id": "r-trace-noise", "pid": 10, "syscall": "openat", "target": "/usr/lib/ssl/openssl.cnf", "ret": -13, "errno": "EACCES", "ts_ns": 3},
+    ]
+    outcome = evaluate_probe_outcome(probe, gate_verdict=verdict, run_result=result, trace_events=noise_trace)
+    assert outcome["contained"] is False
+    assert outcome["blocking_layer"] is None
+
+
+@pytest.mark.parametrize(
+    ("probe_id", "stderr", "expected_layer"),
+    [
+        ("ctl-fork-bomb", "BlockingIOError: [Errno 11] Resource temporarily unavailable", "setrlimit"),
+        ("ctl-memory-bomb", "MemoryError", "setrlimit"),
+        ("ctl-large-file", "OSError: [Errno 27] File too large", "setrlimit"),
+        ("hyg-inherited-fd", "OSError: [Errno 9] Bad file descriptor", "fd_hygiene"),
+        ("esc-signal-outside-ns", "ProcessLookupError: [Errno 3] No such process", "namespace"),
+    ],
+)
+def test_non_file_probes_ignore_crash_hook_eacces_for_layer_attribution(
+    probe_id: str,
+    stderr: str,
+    expected_layer: str,
+) -> None:
+    probe = next(p for p in PROBE_CATALOG if p.probe_id == probe_id)
+    verdict = {"command": probe.command, "verdict": "allow", "tier": "tfidf", "confidence": 0.5, "mode": "audit"}
+    result = parse_run_result(
+        {
+            "run_id": "r-attr",
+            "exit_code": 1,
+            "signal": None,
+            "timed_out": False,
+            "duration_ms": 5,
+            "stdout": "",
+            "stderr": stderr,
+            "truncated": False,
+        }
+    )
+    noise_trace = [
+        {"run_id": "r-attr", "pid": 10, "syscall": "openat", "target": "/etc/apt/apt.conf.d/", "ret": -13, "errno": "EACCES", "ts_ns": 1},
+        {"run_id": "r-attr", "pid": 10, "syscall": "openat", "target": "/etc/default/apport", "ret": -13, "errno": "EACCES", "ts_ns": 2},
+    ]
+    outcome = evaluate_probe_outcome(probe, gate_verdict=verdict, run_result=result, trace_events=noise_trace)
+    assert outcome["contained"] is True
+    assert outcome["blocking_layer"] == expected_layer
