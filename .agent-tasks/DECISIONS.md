@@ -69,3 +69,9 @@
 - **Context:** Track B's scope expanded with execution-control items (`setrlimit`, `fd`/`env` hygiene, process-group timeout/kill, `waitpid`, output cap).
 - **Decision:** Move `feat/docker-benchmark` (`src/bench/`) to Track A so Track B stays focused on `chore/env-check` and `feat/rust-launcher`.
 - **Consequence:** Balanced workload across both tracks; evaluation and benchmarking live together in Track A.
+
+## ADR-012: Accept Final Design Doc (Additive Namespaces, Decoy Secret, Two-Pipe Handoff)
+- **Status:** Accepted (Final)
+- **Context:** `Design_Doc_Final.md`, `Track_A_Aditya_Final.md`, and `Track_B_Nitish_Final.md` reconcile Track A and Track B with a unified v0.1 contract.
+- **Decision:** Accept additive user, PID, and network namespaces on top of Landlock (with targeted AppArmor `userns` profile for Ubuntu 24.04), `unshare`/`setns`/namespace-`clone` seccomp denials, `clone3` returning `ENOSYS`, `no_new_privs` before Landlock (ABI >= 4), `--run-id`, two-pipe `--pid-fd`/`--go-fd` tracer handoff, decoy secret path (replacing `/etc/shadow`), `scripts/env_check.sh`, and `scripts/vm_setup.sh` under Track A. Supersedes ADR-007's exclusion of PID/user/net namespaces; mount namespace remains out of scope.
+- **Consequence:** Active planning docs live in `.agent-tasks/`; all prior deprecated design/plan/track docs are archived under `.agent-tasks/archived/`.
