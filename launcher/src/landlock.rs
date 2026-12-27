@@ -58,22 +58,25 @@ fn add_rule(ruleset: &OwnedFd, path: &str, access: u64) -> Result<(), String> {
         .open(path)
         .map_err(|e| format!("cannot open policy path {path}: {e}"))?;
     let is_dir = file.metadata().map_err(|e| format!("cannot stat {path}: {e}"))?.is_dir();
-    let attr = PathBeneathAttr {
-        allowed_access: if is_dir { access } else { access & FILE_RIGHTS },
-        parent_fd: file.as_raw_fd(),
-    };
+    let access = if is_dir { access } else { access & FILE_RIGHTS };
+    add_fd_rule(ruleset, file.as_raw_fd(), access).map_err(|e| format!("Landlock rule for {path}: {e}"))
+}
+
+fn add_fd_rule(ruleset: &OwnedFd, fd: i32, access: u64) -> io::Result<()> {
+    let attr = PathBeneathAttr { allowed_access: access, parent_fd: fd };
     // SAFETY: attr and both fds stay alive across the call.
     let rc = unsafe {
         libc::syscall(libc::SYS_landlock_add_rule, ruleset.as_raw_fd(), RULE_PATH_BENEATH, &attr, 0)
     };
     if rc != 0 {
-        return Err(format!("Landlock rule for {path}: {}", io::Error::last_os_error()));
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }
 
 /// Restrict the calling process. `no_new_privs` must already be set.
-pub fn apply(abi: i64, read_only: &[String], read_write: &[String]) -> Result<(), String> {
+/// `outputs` are the files capturing stdout and stderr, which `/dev/stderr` reopens.
+pub fn apply(abi: i64, read_only: &[String], read_write: &[String], outputs: [i32; 2]) -> Result<(), String> {
     let handled = all_fs_rights(abi);
     let attr = RulesetAttr {
         handled_access_fs: handled,
@@ -94,6 +97,11 @@ pub fn apply(abi: i64, read_only: &[String], read_write: &[String]) -> Result<()
     }
     for path in read_write {
         add_rule(&ruleset, path, handled & !EXECUTE)?;
+    }
+    // Write only: the command already holds these files open, so this grants no new data.
+    for fd in outputs {
+        add_fd_rule(&ruleset, fd, handled & (WRITE_FILE | TRUNCATE))
+            .map_err(|e| format!("Landlock rule for captured output: {e}"))?;
     }
     // SAFETY: plain syscall on our own ruleset fd.
     let rc = unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0u32) };

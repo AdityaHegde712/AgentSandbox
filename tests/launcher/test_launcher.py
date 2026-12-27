@@ -88,6 +88,20 @@ class LauncherTest(unittest.TestCase):
         script.write_text("echo hi\n", encoding="utf-8")
         self.assertEqual(self.run_ok([str(script)])["exit_code"], 126)
 
+    def shell(self, script: str) -> dict:
+        return self.run_ok(["sh", "-c", script])
+
+    def test_output_can_be_reopened_by_name(self) -> None:
+        result = self.shell("echo one; echo two >> /dev/stdout; echo three; echo err >> /dev/stderr")
+        self.assertEqual(
+            (result["stdout"], result["stderr"], result["exit_code"]), ("one\ntwo\nthree\n", "err\n", 0)
+        )
+
+    def test_truncating_redirect_leaves_no_gap(self) -> None:
+        # ">" empties a file, as it does outside the sandbox. Later writes must follow on.
+        result = self.shell("echo a >&2; echo b > /dev/stderr; echo c >&2")
+        self.assertEqual((result["stderr"], result["exit_code"]), ("b\nc\n", 0))
+
     def test_workspace_write_allowed(self) -> None:
         self.assertEqual(self.run_ok(["sh", "-c", "echo hi > made"])["exit_code"], 0)
         self.assertEqual((self.workspace / "made").read_text(), "hi\n")

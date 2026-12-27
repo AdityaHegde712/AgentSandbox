@@ -147,7 +147,8 @@ fn prepare(ctx: &Context) -> Result<(), String> {
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         return Err(format!("no_new_privs: {}", sys::last_error()));
     }
-    landlock::apply(ctx.abi, &policy.read_only_paths, &policy.read_write_paths)?;
+    let outputs = [ctx.stdout_fd, ctx.stderr_fd];
+    landlock::apply(ctx.abi, &policy.read_only_paths, &policy.read_write_paths, outputs)?;
     // Last, so it cannot block the setup calls above.
     seccomp::apply(&ctx.filter).map_err(|e| format!("seccomp: {e}"))
 }

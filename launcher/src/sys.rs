@@ -28,10 +28,11 @@ pub fn pipe() -> Result<(i32, i32), String> {
 }
 
 /// An unnamed file for command output; it disappears when closed.
+/// Append mode keeps writes in order if the command reopens or truncates it.
 pub fn temp_file() -> Result<std::fs::File, String> {
     let dir = CString::new("/tmp").map_err(|e| e.to_string())?;
     // SAFETY: dir is a valid C string.
-    let fd = unsafe { libc::open(dir.as_ptr(), libc::O_TMPFILE | libc::O_RDWR | libc::O_CLOEXEC, 0o600) };
+    let fd = unsafe { libc::open(dir.as_ptr(), libc::O_TMPFILE | libc::O_RDWR | libc::O_APPEND | libc::O_CLOEXEC, 0o600) };
     if fd < 0 {
         return Err(format!("create output file: {}", last_error()));
     }
