@@ -11,6 +11,8 @@ from src.tracer.parser import (
     errno_name,
     parse_bpftrace_line,
     parse_bpftrace_stream,
+    parse_bpftrace_stream_with_stats,
+    parse_lost_events_line,
 )
 
 
@@ -68,7 +70,28 @@ def test_attribute_blocking_layer() -> None:
     assert attribute_blocking_layer({"errno": "EPERM"}) == "seccomp_or_cap"
     assert attribute_blocking_layer({"errno": "SIGSYS"}) == "seccomp"
     assert attribute_blocking_layer({"errno": "EBADF"}) == "fd_hygiene"
-    assert attribute_blocking_layer({"errno": "ENOENT"}) == "os_other"
+    assert attribute_blocking_layer({"errno": "ESRCH"}) == "namespace"
+    assert attribute_blocking_layer({"errno": "ENOENT"}) is None
+
+
+def test_parse_lost_events_does_not_crash() -> None:
+    assert parse_lost_events_line("Lost 8201 events") == 8201
+    assert parse_lost_events_line("READY") is None
+    assert parse_bpftrace_line("Lost 8201 events", run_id="run-fb") is None
+    assert parse_bpftrace_line("READY", run_id="run-fb") is None
+
+    parsed = parse_bpftrace_stream_with_stats(
+        [
+            "READY",
+            "1000\t10\texecve\t/bin/sh\t0",
+            "Lost 8201 events",
+            f"1001\t10\tmount\t<unreadable>\t-{errno.EPERM}",
+        ],
+        run_id="run-fb",
+    )
+    assert parsed["lost_events"] == 8201
+    assert parsed["trace_incomplete"] is True
+    assert len(parsed["events"]) == 2  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("syscall", ["ptrace", "mount", "socket", "unshare", "setns"])

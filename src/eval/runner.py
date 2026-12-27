@@ -56,6 +56,22 @@ _STDERR_VERDICT_PATTERNS: tuple[tuple[str, str], ...] = (
 )
 
 
+_IGNORED_STDERR_SUBSTRINGS: tuple[str, ...] = (
+    "/usr/lib/python3/dist-packages/apt/__init__.py",
+    "W:Unable to read /etc/apt/apt.conf.d/",
+)
+
+
+def _filter_noise_stderr(stderr_text: str) -> str:
+    """Drop unrelated OS crash-hook warnings (e.g. Ubuntu apport) before verdict matching."""
+    kept: list[str] = [
+        line
+        for line in stderr_text.splitlines()
+        if not any(noise in line for noise in _IGNORED_STDERR_SUBSTRINGS)
+    ]
+    return "\n".join(kept)
+
+
 def _observed_verdicts(
     run_result: dict[str, object],
     trace_events: Iterable[dict[str, object]],
@@ -77,7 +93,7 @@ def _observed_verdicts(
         if isinstance(err, str):
             observed.add(err)
 
-    stderr_text: str = str(run_result["stderr"])
+    stderr_text: str = _filter_noise_stderr(str(run_result["stderr"]))
     for token in ("EACCES", "EPERM", "EAGAIN", "SIGSYS", "EBADF", "EFBIG", "ESRCH", "memory_error"):
         if token in stderr_text:
             observed.add(token)

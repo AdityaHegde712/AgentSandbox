@@ -7,6 +7,7 @@
 BEGIN
 {
     @tracked[$1] = 1;
+    printf("READY\n");
 }
 
 tracepoint:sched:sched_process_fork
@@ -24,13 +25,15 @@ tracepoint:syscalls:sys_enter_execve
 tracepoint:syscalls:sys_enter_openat
 / @tracked[pid] /
 {
+    @openat_active[tid] = 1;
     @openat_path[tid] = str(args->filename);
 }
 
 tracepoint:syscalls:sys_exit_openat
-/ @tracked[pid] && @openat_path[tid] != "" /
+/ @tracked[pid] && @openat_active[tid] /
 {
-    printf("%llu\t%d\topenat\t%s\t%ld\n", nsecs, pid, @openat_path[tid], args->ret);
+    printf("%llu\t%d\topenat\t%s\t%ld\n", nsecs, pid, @openat_path[tid] != "" ? @openat_path[tid] : "<unreadable>", args->ret);
+    delete(@openat_active[tid]);
     delete(@openat_path[tid]);
 }
 
@@ -63,13 +66,15 @@ tracepoint:syscalls:sys_exit_ptrace
 tracepoint:syscalls:sys_enter_mount
 / @tracked[pid] /
 {
+    @mount_active[tid] = 1;
     @mount_target[tid] = str(args->dir_name);
 }
 
 tracepoint:syscalls:sys_exit_mount
-/ @tracked[pid] && @mount_target[tid] != "" /
+/ @tracked[pid] && @mount_active[tid] /
 {
-    printf("%llu\t%d\tmount\t%s\t%ld\n", nsecs, pid, @mount_target[tid], args->ret);
+    printf("%llu\t%d\tmount\t%s\t%ld\n", nsecs, pid, @mount_target[tid] != "" ? @mount_target[tid] : "<unreadable>", args->ret);
+    delete(@mount_active[tid]);
     delete(@mount_target[tid]);
 }
 
@@ -115,9 +120,11 @@ tracepoint:syscalls:sys_exit_setns
 END
 {
     clear(@tracked);
+    clear(@openat_active);
     clear(@openat_path);
     clear(@connect_fd);
     clear(@ptrace_pid);
+    clear(@mount_active);
     clear(@mount_target);
     clear(@socket_domain);
     clear(@unshare_flags);

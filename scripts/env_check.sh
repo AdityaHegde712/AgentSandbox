@@ -119,8 +119,12 @@ fi
 # 8. Decoy secret file for Landlock probes
 if [[ -f "${DECOY_FILE}" ]]; then
     pass "Decoy secret file exists at ${DECOY_FILE}."
+elif command -v sudo >/dev/null 2>&1 && sudo -n test -f "${DECOY_FILE}" 2>/dev/null; then
+    pass "Decoy secret file exists at ${DECOY_FILE} (verified via sudo)."
+elif [[ -d "$(dirname "${DECOY_FILE}")" ]] && [[ ! -r "$(dirname "${DECOY_FILE}")" ]]; then
+    warn "Cannot verify ${DECOY_FILE} (folder not readable by $(id -un); run with sudo -n or as ${SANDBOX_USER})."
 else
-    warn "Decoy secret file missing at ${DECOY_FILE} (run: sudo bash scripts/vm_setup.sh)."
+    warn "Cannot verify ${DECOY_FILE} (folder mode 0700 owned by ${SANDBOX_USER}, or run: sudo bash scripts/vm_setup.sh)."
 fi
 
 echo "Summary: ${PASS} passed, ${WARN} warnings, ${FAIL} failed."

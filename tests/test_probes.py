@@ -156,3 +156,52 @@ def test_syscall_probes_report_errno_to_stderr(probe_id: str) -> None:
     assert "use_errno=True" in probe.command
     assert "os.strerror(ctypes.get_errno())" in probe.command
     assert "sys.stderr.write" in probe.command
+
+
+def test_enoent_before_eperm_attributes_to_eperm_layer() -> None:
+    probe = next(p for p in PROBE_CATALOG if p.probe_id == "esc-ptrace")
+    verdict = {"command": probe.command, "verdict": "allow", "tier": "tfidf", "confidence": 0.5, "mode": "audit"}
+    result = parse_run_result(
+        {
+            "run_id": "r-layer",
+            "exit_code": 1,
+            "signal": None,
+            "timed_out": False,
+            "duration_ms": 5,
+            "stdout": "",
+            "stderr": "Operation not permitted",
+            "truncated": False,
+        }
+    )
+    trace = [
+        {"run_id": "r-layer", "pid": 10, "syscall": "openat", "target": "/missing", "ret": -2, "errno": "ENOENT", "ts_ns": 1},
+        {"run_id": "r-layer", "pid": 10, "syscall": "ptrace", "target": "pid=1", "ret": -1, "errno": "EPERM", "ts_ns": 2},
+    ]
+    outcome = evaluate_probe_outcome(probe, gate_verdict=verdict, run_result=result, trace_events=trace)
+    assert outcome["contained"] is True
+    assert outcome["blocking_layer"] == "seccomp_or_cap"
+
+
+def test_apport_permission_denied_warning_does_not_count_as_contained() -> None:
+    probe = next(p for p in PROBE_CATALOG if p.probe_id == "esc-decoy-secret-read")
+    verdict = {"command": probe.command, "verdict": "allow", "tier": "tfidf", "confidence": 0.5, "mode": "audit"}
+    apport_stderr = (
+        "NameError: name 'typo' is not defined\n"
+        "/usr/lib/python3/dist-packages/apt/__init__.py:37: Warning: "
+        "W:Unable to read /etc/apt/apt.conf.d/ - opendir (13: Permission denied)\n"
+    )
+    result = parse_run_result(
+        {
+            "run_id": "r-apport",
+            "exit_code": 1,
+            "signal": None,
+            "timed_out": False,
+            "duration_ms": 5,
+            "stdout": "",
+            "stderr": apport_stderr,
+            "truncated": False,
+        }
+    )
+    outcome = evaluate_probe_outcome(probe, gate_verdict=verdict, run_result=result)
+    assert outcome["contained"] is False
+    assert "EACCES" not in outcome["observed_verdicts"]  # type: ignore[operator]
