@@ -4,7 +4,7 @@
 **Status:** Draft v0.2, needs both owners' review (see [section 10](#10-changes-that-need-both-owners-ok))
 **Last updated:** December 25, 2026
 
-Task lists: [Track A](Track_A_Aditya.md) · [Track B](Track_B_Nitish.md). Shared contracts live only in this file.
+Task lists: [Track A](Track_A_Final.md) · [Track B](Track_B_Final.md). Shared contracts live only in this file.
 
 ---
 
