@@ -4,7 +4,7 @@
 **Status:** v0.3 draft. Merges `Design_Doc_Unified_v0.1.md` and Nitish's design doc. Needs both owners' review.
 **Last updated:** December 26, 2026
 
-Task lists: [Track A](Track_A_Final.md) · [Track B](Track_B_Final.md). Shared contracts live only in this file.
+Task lists: [Track A: Aditya](Track_A_Aditya_Final.md) · [Track B: Nitish](Track_B_Nitish_Final.md). Shared contracts live only in this file.
 
 Markers: **OPEN** = not decided. **PROPOSED** = one owner suggests it; the other must agree.
 
@@ -372,7 +372,7 @@ If no byte arrives within 5 seconds, or the pipe closes, nothing runs and the la
 
 ### Ownership
 
-Task lists: [Track A](Track_A_Final.md), [Track B](Track_B_Final.md). Rows marked **PROPOSED** need Aditya's OK.
+Task lists: [Track A: Aditya](Track_A_Aditya_Final.md), [Track B: Nitish](Track_B_Nitish_Final.md). Rows marked **PROPOSED** need Aditya's OK.
 
 | Item | Owner | Path | Status |
 |---|---|---|---|

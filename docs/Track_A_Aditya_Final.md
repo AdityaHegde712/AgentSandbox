@@ -1,4 +1,4 @@
-# Track A: Agentic Security, ML, Observability and Evaluation
+# Track A (Aditya): Agentic Security, ML, Observability and Evaluation
 
 **Owner:** Aditya Hegde
 **Design and shared contracts:** [Design_Doc_Final.md](Design_Doc_Final.md)

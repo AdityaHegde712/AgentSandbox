@@ -1,4 +1,4 @@
-# Track B: OS Security and Rust Launcher
+# Track B (Nitish): OS Security and Rust Launcher
 
 **Owner:** Nitish Kumar
 **Design and shared contracts:** [Design_Doc_Final.md](Design_Doc_Final.md)
