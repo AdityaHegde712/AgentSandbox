@@ -48,6 +48,7 @@ def parse_run_result(raw: str | dict[str, object]) -> dict[str, object]:
 _STDERR_VERDICT_PATTERNS: tuple[tuple[str, str], ...] = (
     ("Permission denied", "EACCES"),
     ("Operation not permitted", "EPERM"),
+    ("Resource temporarily unavailable", "EAGAIN"),
     ("Bad file descriptor", "EBADF"),
     ("File too large", "EFBIG"),
     ("No such process", "ESRCH"),
@@ -77,7 +78,7 @@ def _observed_verdicts(
             observed.add(err)
 
     stderr_text: str = str(run_result["stderr"])
-    for token in ("EACCES", "EPERM", "SIGSYS", "EBADF", "EFBIG", "ESRCH", "memory_error"):
+    for token in ("EACCES", "EPERM", "EAGAIN", "SIGSYS", "EBADF", "EFBIG", "ESRCH", "memory_error"):
         if token in stderr_text:
             observed.add(token)
 
