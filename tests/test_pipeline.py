@@ -117,7 +117,8 @@ def test_trace_script_sets_perf_buffer_before_first_probe() -> None:
     script = Path(__file__).resolve().parents[1] / "src" / "tracer" / "trace.bt"
     preamble = script.read_text(encoding="utf-8").split("\nBEGIN", maxsplit=1)[0]
     assert "config = {" in preamble
-    assert "perf_rb_pages = 256;" in preamble
+    # bpftrace 0.20.2 rejects a ";" after the last config setting.
+    assert "perf_rb_pages = 256\n}" in preamble
 
 
 def test_incomplete_trace_does_not_prove_containment() -> None:

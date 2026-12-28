@@ -12,7 +12,7 @@
 // Larger perf ring buffer to avoid lost events. Set here because sudo drops
 // the BPFTRACE_PERF_RB_PAGES environment variable.
 config = {
-    perf_rb_pages = 256;
+    perf_rb_pages = 256
 }
 
 BEGIN
