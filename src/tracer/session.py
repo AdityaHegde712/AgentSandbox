@@ -79,6 +79,12 @@ class SharedTracer:
     def __exit__(self, *_exc: object) -> None:
         self.close()
 
+    @property
+    def unassigned_lost_events(self) -> int:
+        """Events reported lost while no run was active. Final only after close()."""
+        with self._changed:
+            return self._unassigned_lost
+
     def start(self) -> None:
         """Start bpftrace and wait for READY. Raises if it exits or takes too long."""
         if self._proc is not None:
