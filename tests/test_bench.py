@@ -64,3 +64,27 @@ def test_write_results_never_overwrites_prior_runs(tmp_path: Path) -> None:
     assert j1 != j2 and c1 != c2
     assert json.loads(j1.read_text(encoding="utf-8").splitlines()[0])["duration_ms"] == 1.25
     assert c1.exists() and c2.exists()
+
+
+def test_run_benchmark_ebpf_mode_attaches_tracer(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[list[str], bool]] = []
+
+    def _fake_run(
+        command: list[str],
+        _run_id: str,
+        _launcher_bin: Path,
+        _policy_path: Path,
+        enable_tracer: bool,
+    ) -> None:
+        calls.append((command, enable_tracer))
+
+    monkeypatch.setattr("src.bench.runner._run_with_launcher", _fake_run)
+    records = run_benchmark(
+        "sandbox+ebpf",
+        ["true"],
+        iterations=2,
+        launcher_bin=Path("launcher"),
+        policy_path=Path("p.json"),
+    )
+    assert calls == [(["true"], True), (["true"], True)]
+    assert [r["exit_code"] for r in records] == [0, 0]
