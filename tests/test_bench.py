@@ -66,25 +66,31 @@ def test_write_results_never_overwrites_prior_runs(tmp_path: Path) -> None:
     assert c1.exists() and c2.exists()
 
 
-def test_run_benchmark_ebpf_mode_attaches_tracer(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[list[str], bool]] = []
+def test_run_benchmark_ebpf_mode_reuses_one_tracer(monkeypatch: pytest.MonkeyPatch) -> None:
+    log: list[str] = []
+    used: list[object] = []
 
-    def _fake_run(
-        command: list[str],
-        _run_id: str,
-        _launcher_bin: Path,
-        _policy_path: Path,
-        enable_tracer: bool,
-    ) -> None:
-        calls.append((command, enable_tracer))
+    class _FakeTracer:
+        def start(self) -> None:
+            log.append("start")
 
+        def close(self) -> None:
+            log.append("close")
+
+    def _fake_run(*_args: object, **kwargs: object) -> tuple[dict[str, object], dict[str, object]]:
+        used.append(kwargs["tracer"])
+        log.append("run")
+        return {}, {"trace_incomplete": False}
+
+    monkeypatch.setattr("src.bench.runner.SharedTracer", _FakeTracer)
     monkeypatch.setattr("src.bench.runner._run_with_launcher", _fake_run)
     records = run_benchmark(
         "sandbox+ebpf",
         ["true"],
-        iterations=2,
+        iterations=3,
         launcher_bin=Path("launcher"),
         policy_path=Path("p.json"),
     )
-    assert calls == [(["true"], True), (["true"], True)]
-    assert [r["exit_code"] for r in records] == [0, 0]
+    assert log == ["start", "run", "run", "run", "close"]
+    assert len({id(tracer) for tracer in used}) == 1
+    assert [r["trace_incomplete"] for r in records] == [False, False, False]

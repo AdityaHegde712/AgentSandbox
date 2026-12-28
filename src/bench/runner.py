@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Iterable, Literal
 
 from src.pipeline import _run_with_launcher
+from src.tracer.session import SharedTracer
 
 
 BenchMode = Literal["bare", "sandbox", "sandbox+ebpf", "docker"]
@@ -103,34 +104,46 @@ def run_benchmark(
     if iterations < 1:
         raise ValueError("iterations must be >= 1.")
 
+    # One tracer for all iterations, started outside the timed region.
+    tracer: SharedTracer | None = SharedTracer() if mode == "sandbox+ebpf" else None
     records: list[dict[str, object]] = []
-    for idx in range(iterations):
-        run_id: str = f"bench-{mode}-{idx:04d}"
-        argv: list[str] = _resolve_invocation(
-            mode,
-            command,
-            launcher_bin,
-            policy_path,
-            docker_image,
-            run_id=run_id,
-        )
-        start_ns: int = time.perf_counter_ns()
-        exit_code: int = 0
-        if mode == "sandbox+ebpf":
-            # Raises if the launcher or tracer fails, so failed runs are never timed.
-            _run_with_launcher(command, run_id, launcher_bin, policy_path, enable_tracer=True)
-        else:
-            exit_code = subprocess.run(argv, capture_output=True, text=True, check=False).returncode
-        duration_ms: float = (time.perf_counter_ns() - start_ns) / 1_000_000.0
-        records.append(
-            {
+    try:
+        if tracer is not None:
+            tracer.start()
+        for idx in range(iterations):
+            run_id: str = f"bench-{mode}-{idx:04d}"
+            argv: list[str] = _resolve_invocation(
+                mode,
+                command,
+                launcher_bin,
+                policy_path,
+                docker_image,
+                run_id=run_id,
+            )
+            exit_code: int = 0
+            trace: dict[str, object] | None = None
+            start_ns: int = time.perf_counter_ns()
+            if tracer is not None:
+                # Raises if the launcher or tracer fails, so failed runs are never timed.
+                _, trace = _run_with_launcher(
+                    command, run_id, launcher_bin, policy_path, enable_tracer=True, tracer=tracer
+                )
+            else:
+                exit_code = subprocess.run(argv, capture_output=True, text=True, check=False).returncode
+            duration_ms: float = (time.perf_counter_ns() - start_ns) / 1_000_000.0
+            record: dict[str, object] = {
                 "mode": mode,
                 "run_id": run_id,
                 "iteration": idx,
                 "exit_code": exit_code,
                 "duration_ms": round(duration_ms, 4),
             }
-        )
+            if trace is not None:
+                record["trace_incomplete"] = trace["trace_incomplete"]
+            records.append(record)
+    finally:
+        if tracer is not None:
+            tracer.close()
     return records
 
 
