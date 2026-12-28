@@ -84,7 +84,14 @@ def _run_with_launcher(
 
     # Ready before the launcher starts, so start-up cannot exceed its go-byte wait.
     with SharedTracer(bpftrace_script, ready_timeout_s=_TRACER_READY_TIMEOUT_S) as session:
-        return _run_traced(command, run_id, launcher_bin, policy_path, session)
+        run_result, trace = _run_traced(command, run_id, launcher_bin, policy_path, session)
+
+    # bpftrace can report losses while shutting down, so read the count after close().
+    late_lost: int = session.unassigned_lost_events
+    if late_lost:
+        trace["lost_events"] = int(str(trace["lost_events"])) + late_lost
+        trace["trace_incomplete"] = True
+    return run_result, trace
 
 
 def _run_traced(

@@ -146,6 +146,8 @@ def test_broken_go_pipe_kills_launcher_and_tracer(monkeypatch: pytest.MonkeyPatc
     log: list[str] = []
 
     class _FakeTracer:
+        unassigned_lost_events = 0
+
         def __init__(self, *_args: object, **_kwargs: object) -> None:
             pass
 
@@ -189,3 +191,34 @@ def test_broken_go_pipe_kills_launcher_and_tracer(monkeypatch: pytest.MonkeyPatc
         pipeline._run_with_launcher(["true"], "r1", Path("launcher"), Path("p.json"), enable_tracer=True)
 
     assert log == ["launcher killed", "run discarded", "tracer closed"]
+
+
+@pytest.mark.parametrize(("shutdown_line", "lost"), [("Lost 5 events\n", 5), (None, 0)])
+def test_single_run_counts_lost_events_printed_during_close(
+    monkeypatch: pytest.MonkeyPatch, shutdown_line: str | None, lost: int
+) -> None:
+    class _LateNotice(_FakeBpftrace):
+        def terminate(self) -> None:
+            if shutdown_line is not None:
+                self.lines.put(shutdown_line)
+            super().terminate()
+
+    fake = _LateNotice()
+
+    def _traced(*args: object) -> tuple[dict[str, object], dict[str, object]]:
+        session = args[-1]
+        assert isinstance(session, SharedTracer)
+        session.track_run(100, "r1")
+        return {}, session.collect_run(100)
+
+    monkeypatch.setattr("src.tracer.session.subprocess.Popen", fake)
+    monkeypatch.setattr(
+        "src.pipeline.SharedTracer",
+        lambda *_a, **_k: SharedTracer(settle_s=0.01, send_marker=fake.marker),
+    )
+    monkeypatch.setattr("src.pipeline._run_traced", _traced)
+
+    _, trace = pipeline._run_with_launcher(["true"], "r1", Path("launcher"), Path("p.json"), enable_tracer=True)
+
+    assert trace["lost_events"] == lost
+    assert trace["trace_incomplete"] is (lost > 0)
