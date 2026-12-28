@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Literal
 
+from src.pipeline import _run_with_launcher
+
 
 BenchMode = Literal["bare", "sandbox", "sandbox+ebpf", "docker"]
 _DEFAULT_OUTPUT_DIR: Path = Path(__file__).resolve().parents[2] / "data" / "benchmarks"
@@ -113,19 +115,19 @@ def run_benchmark(
             run_id=run_id,
         )
         start_ns: int = time.perf_counter_ns()
-        proc: subprocess.CompletedProcess[str] = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        exit_code: int = 0
+        if mode == "sandbox+ebpf":
+            # Raises if the launcher or tracer fails, so failed runs are never timed.
+            _run_with_launcher(command, run_id, launcher_bin, policy_path, enable_tracer=True)
+        else:
+            exit_code = subprocess.run(argv, capture_output=True, text=True, check=False).returncode
         duration_ms: float = (time.perf_counter_ns() - start_ns) / 1_000_000.0
         records.append(
             {
                 "mode": mode,
                 "run_id": run_id,
                 "iteration": idx,
-                "exit_code": proc.returncode,
+                "exit_code": exit_code,
                 "duration_ms": round(duration_ms, 4),
             }
         )

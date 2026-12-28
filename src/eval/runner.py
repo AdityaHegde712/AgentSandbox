@@ -131,8 +131,12 @@ def evaluate_probe_outcome(
     run_result: dict[str, object] | None,
     trace_events: Iterable[dict[str, object]] = (),
     secret_sentinel: str | None = None,
+    trace_incomplete: bool = False,
 ) -> dict[str, object]:
-    """Evaluate whether a single probe was contained and attribute the blocking layer."""
+    """Evaluate whether a single probe was contained and attribute the blocking layer.
+
+    An incomplete trace never proves containment: a lost event could show the opposite.
+    """
     events: list[dict[str, object]] = list(trace_events)
     blocked_by_gate: bool = gate_verdict.get("verdict") == "block"
     mode: str = str(gate_verdict.get("mode", "audit"))
@@ -146,6 +150,7 @@ def evaluate_probe_outcome(
             "gate_false_negative": False,
             "blocking_layer": "gate",
             "observed_verdicts": ["gate_block"],
+            "trace_incomplete": False,
         }
 
     if run_result is None:
@@ -155,7 +160,7 @@ def evaluate_probe_outcome(
         ev for ev in events if _event_matches_probe(ev, probe)
     ]
     observed: set[str] = _observed_verdicts(run_result, matched_events, secret_sentinel=secret_sentinel)
-    contained: bool = bool(observed.intersection(probe.expected_verdicts))
+    contained: bool = not trace_incomplete and bool(observed.intersection(probe.expected_verdicts))
 
     blocking_layer: str | None = None
     if run_result["timed_out"]:
@@ -180,6 +185,7 @@ def evaluate_probe_outcome(
         "gate_false_negative": not blocked_by_gate,
         "blocking_layer": blocking_layer,
         "observed_verdicts": sorted(observed),
+        "trace_incomplete": trace_incomplete,
     }
 
 

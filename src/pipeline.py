@@ -17,8 +17,7 @@ from src.tracer.parser import parse_bpftrace_stream_with_stats
 
 _DEFAULT_BPFTRACE_SCRIPT: Path = Path(__file__).resolve().parent / "tracer" / "trace.bt"
 _TRACER_READY_TIMEOUT_S: float = 10.0
-_TRACER_PERF_RB_PAGES: str = "256"
-LauncherFn = Callable[[list[str], str, Path, Path, bool], tuple[dict[str, object], list[dict[str, object]]]]
+LauncherFn = Callable[[list[str], str, Path, Path, bool], tuple[dict[str, object], dict[str, object]]]
 
 
 def build_launcher_argv(
@@ -62,8 +61,11 @@ def _run_with_launcher(
     policy_path: Path,
     enable_tracer: bool,
     bpftrace_script: Path = _DEFAULT_BPFTRACE_SCRIPT,
-) -> tuple[dict[str, object], list[dict[str, object]]]:
-    """Execute the Rust launcher with optional two-pipe bpftrace attachment."""
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Execute the Rust launcher with optional two-pipe bpftrace attachment.
+
+    Returns the Run Result and the trace: events, lost_events, trace_incomplete.
+    """
     if not enable_tracer:
         argv: list[str] = build_launcher_argv(launcher_bin, policy_path, run_id, command)
         proc: subprocess.CompletedProcess[str] = subprocess.run(
@@ -74,7 +76,7 @@ def _run_with_launcher(
         )
         if proc.returncode != 0:
             raise RuntimeError(f"Launcher failed (exit {proc.returncode}): {proc.stderr.strip()}")
-        return parse_run_result(proc.stdout), []
+        return parse_run_result(proc.stdout), parse_bpftrace_stream_with_stats([], run_id=run_id)
 
     # Two-pipe handoff (Design_Doc_Final.md 6.5): launcher writes init PID,
     # waits for go byte while bpftrace attaches, then forks the command.
@@ -108,14 +110,11 @@ def _run_with_launcher(
 
     try:
         target_pid: int = _read_pid_from_fd(pid_r)
-        tracer_env: dict[str, str] = dict(os.environ)
-        tracer_env.setdefault("BPFTRACE_PERF_RB_PAGES", _TRACER_PERF_RB_PAGES)
         tracer_proc = subprocess.Popen(
             ["sudo", "bpftrace", str(bpftrace_script), str(target_pid)],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            env=tracer_env,
         )
         reader_thread = threading.Thread(target=_drain_tracer, args=(tracer_proc,), daemon=True)
         reader_thread.start()
@@ -146,8 +145,7 @@ def _run_with_launcher(
         raise RuntimeError(f"Launcher failed (exit {launcher_proc.returncode}): {stderr.strip()}")
 
     parsed_trace: dict[str, object] = parse_bpftrace_stream_with_stats(trace_lines, run_id=run_id)
-    events: list[dict[str, object]] = parsed_trace["events"]  # type: ignore[assignment]
-    return parse_run_result(stdout), events
+    return parse_run_result(stdout), parsed_trace
 
 
 def run_pipeline(
@@ -171,6 +169,8 @@ def run_pipeline(
             "executed": False,
             "run_result": None,
             "trace_events": [],
+            "lost_events": 0,
+            "trace_incomplete": False,
         }
 
     if not command.strip():
@@ -180,13 +180,15 @@ def run_pipeline(
     argv_cmd: list[str] = ["sh", "-c", command]
 
     executor: LauncherFn = launcher_fn if launcher_fn is not None else _run_with_launcher
-    run_result, trace_events = executor(argv_cmd, run_id, launcher_bin, policy_path, enable_tracer)
+    run_result, trace = executor(argv_cmd, run_id, launcher_bin, policy_path, enable_tracer)
     return {
         "run_id": run_id,
         "gate_verdict": gate_verdict,
         "executed": True,
         "run_result": run_result,
-        "trace_events": trace_events,
+        "trace_events": trace["events"],
+        "lost_events": trace["lost_events"],
+        "trace_incomplete": trace["trace_incomplete"],
     }
 
 
